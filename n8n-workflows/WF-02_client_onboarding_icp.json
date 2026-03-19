@@ -1,0 +1,861 @@
+{
+  "name": "WF-02_client_onboarding_icp",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "client-onboarding",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf02-webhook",
+      "name": "Webhook \u2014 Client Onboarding",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        360
+      ],
+      "webhookId": "client-onboarding"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Step 1: Validate and normalize onboarding form data \u2500\u2500\nconst body = $input.first().json.body || $input.first().json;\n\nconst required = ['client_name', 'service_type', 'industry_category'];\nconst missing = required.filter(f => !body[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required onboarding fields: ${missing.join(', ')}`);\n}\n\n// Normalize arrays \u2014 handle both comma-separated strings and actual arrays\nfunction toArray(val) {\n  if (!val) return [];\n  if (Array.isArray(val)) return val;\n  return val.split(',').map(s => s.trim()).filter(Boolean);\n}\n\nreturn [{\n  json: {\n    client_id: body.client_id || 'C-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5),\n    client_name: body.client_name.trim(),\n    service_type: body.service_type,  // 'Service' or 'Product'\n    industry_category: body.industry_category.trim(),\n    tier: body.tier || 'Standard',  // 'Standard' or 'Exclusive'\n    geography_targets: toArray(body.geography_targets),\n    best_past_clients: body.best_past_clients || '',\n    deal_size_range: body.deal_size_range || '',\n    target_titles: toArray(body.target_titles),\n    target_industries: toArray(body.target_industries),\n    company_size_range: body.company_size_range || '',\n    disqualifier_criteria: body.disqualifier_criteria || '',\n    proof_assets: toArray(body.proof_assets),\n    voice_brief: body.voice_brief || '',\n    competitor_list: toArray(body.competitor_list),\n    created_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf02-validate",
+      "name": "Code \u2014 Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Clients"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "client_id",
+              "fieldValue": "={{ $json.client_id }}"
+            },
+            {
+              "column": "client_name",
+              "fieldValue": "={{ $json.client_name }}"
+            },
+            {
+              "column": "service_type",
+              "fieldValue": "={{ $json.service_type }}"
+            },
+            {
+              "column": "industry_category",
+              "fieldValue": "={{ $json.industry_category }}"
+            },
+            {
+              "column": "tier",
+              "fieldValue": "={{ $json.tier || 'Standard' }}"
+            },
+            {
+              "column": "geography_targets",
+              "fieldValue": "={{ $json.geography_targets.join(', ') }}"
+            },
+            {
+              "column": "best_past_clients",
+              "fieldValue": "={{ $json.best_past_clients }}"
+            },
+            {
+              "column": "deal_size_range",
+              "fieldValue": "={{ $json.deal_size_range }}"
+            },
+            {
+              "column": "target_titles",
+              "fieldValue": "={{ $json.target_titles.join(', ') }}"
+            },
+            {
+              "column": "target_industries",
+              "fieldValue": "={{ $json.target_industries.join(', ') }}"
+            },
+            {
+              "column": "company_size_range",
+              "fieldValue": "={{ $json.company_size_range }}"
+            },
+            {
+              "column": "disqualifier_criteria",
+              "fieldValue": "={{ $json.disqualifier_criteria }}"
+            },
+            {
+              "column": "voice_brief",
+              "fieldValue": "={{ $json.voice_brief }}"
+            },
+            {
+              "column": "competitor_list",
+              "fieldValue": "={{ $json.competitor_list.join(', ') }}"
+            },
+            {
+              "column": "proof_assets",
+              "fieldValue": "={{ $json.proof_assets.join(', ') }}"
+            },
+            {
+              "column": "status",
+              "fieldValue": "Onboarding"
+            },
+            {
+              "column": "created_at",
+              "fieldValue": "={{ $json.created_at }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-create-client",
+      "name": "GSheets \u2014 Create Client Record",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.CLAUDE_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-20250514\",\n  \"max_tokens\": 2048,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"You are an expert B2B sales strategist specializing in Ideal Customer Profile design for outreach agencies operating in the GCC (UAE, KSA, Qatar, Bahrain, Kuwait, Oman) and South Asia markets.\\n\\nYour task is to analyze a client's onboarding data and produce 3\u20135 distinct ICP segments that represent their highest-probability buyers.\\n\\nRules:\\n- Each segment must be meaningfully different from others (different industry, title seniority, company size range, OR geography)\\n- Select framework: OICP for service clients (relationship-driven, consultative sales); PRISM for product clients (need physical/digital proof before purchase)\\n- priority_rank: 1 = highest likelihood segment based on client's stated best past clients and deal history\\n- demand_signal_config: set weights based on how time-sensitive the buying trigger is for that segment type. A segment buying on tenders needs high urgency_weight; a segment buying on pain awareness needs high relevance_weight\\n- signal_keywords: 8\u201312 keywords that would appear in news/LinkedIn/tender portals signaling this segment is actively buying\\n- min_order_value: set only for Product clients; null for Service clients\\n- company_size: express as employee count (min and max integers)\\n- All output must be valid JSON matching the exact schema provided\\n\\nOutput Schema:\\n{\\n  \\\"icp_segments\\\": [\\n    {\\n      \\\"segment_name\\\": \\\"string\\\",\\n      \\\"framework\\\": \\\"OICP | PRISM\\\",\\n      \\\"target_industries\\\": [\\\"string\\\"],\\n      \\\"target_titles\\\": [\\\"string\\\"],\\n      \\\"company_size_min\\\": \\\"integer\\\",\\n      \\\"company_size_max\\\": \\\"integer\\\",\\n      \\\"geography\\\": [\\\"string\\\"],\\n      \\\"min_order_value\\\": \\\"number | null\\\",\\n      \\\"demand_signal_config\\\": {\\n        \\\"relevance_weight\\\": \\\"number (0.0\u20131.0)\\\",\\n        \\\"urgency_weight\\\": \\\"number (0.0\u20131.0)\\\",\\n        \\\"value_weight\\\": \\\"number (0.0\u20131.0)\\\",\\n        \\\"signal_keywords\\\": [\\\"string\\\"]\\n      },\\n      \\\"priority_rank\\\": \\\"integer (1\u20135)\\\"\\n    }\\n  ]\\n}\\n\\nAnalyze this client's onboarding data and generate their ICP segments:\\n\\nClient: {{ $('Code \u2014 Validate & Normalize').item.json.client_name }}\\nService Type: {{ $('Code \u2014 Validate & Normalize').item.json.service_type }}\\nIndustry Category: {{ $('Code \u2014 Validate & Normalize').item.json.industry_category }}\\nGeography Targets: {{ $('Code \u2014 Validate & Normalize').item.json.geography_targets.join(', ') }}\\nBest Past Clients Description: {{ $('Code \u2014 Validate & Normalize').item.json.best_past_clients }}\\nDeal Size Range: {{ $('Code \u2014 Validate & Normalize').item.json.deal_size_range }}\\nTarget Job Titles: {{ $('Code \u2014 Validate & Normalize').item.json.target_titles.join(', ') }}\\nTarget Industries: {{ $('Code \u2014 Validate & Normalize').item.json.target_industries.join(', ') }}\\nCompany Size Range: {{ $('Code \u2014 Validate & Normalize').item.json.company_size_range }}\\nDisqualifiers: {{ $('Code \u2014 Validate & Normalize').item.json.disqualifier_criteria }}\\nVoice/Tone Brief: {{ $('Code \u2014 Validate & Normalize').item.json.voice_brief }}\\n\\nReturn ONLY valid JSON matching the output schema. No explanation, no markdown, no extra text.\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "wf02-claude-icp",
+      "name": "HTTP \u2014 Claude Agent 1 (ICP Config)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Step 4: Parse and validate Claude ICP response \u2500\u2500\nconst response = $input.first().json;\nconst clientData = $('Code \u2014 Validate & Normalize').first().json;\n\ntry {\n  // Extract text content from Claude response\n  let rawText = '';\n  if (response.content && Array.isArray(response.content)) {\n    rawText = response.content.map(c => c.text || '').join('');\n  } else if (typeof response === 'string') {\n    rawText = response;\n  } else {\n    rawText = JSON.stringify(response);\n  }\n\n  // Clean markdown code fences if present\n  rawText = rawText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n\n  const parsed = JSON.parse(rawText);\n\n  if (!parsed.icp_segments || !Array.isArray(parsed.icp_segments)) {\n    throw new Error('Missing icp_segments array in Claude response');\n  }\n\n  if (parsed.icp_segments.length < 3) {\n    // Flag but continue \u2014 fewer than 3 segments is warned, not fatal\n    parsed._warning = 'Less than 3 ICP segments returned';\n  }\n\n  // Normalize demand_signal_config weights to sum to 1.0\n  parsed.icp_segments.forEach((seg, i) => {\n    if (seg.demand_signal_config) {\n      const cfg = seg.demand_signal_config;\n      const total = (cfg.relevance_weight || 0) + (cfg.urgency_weight || 0) + (cfg.value_weight || 0);\n      if (total > 0 && Math.abs(total - 1.0) > 0.01) {\n        cfg.relevance_weight = Math.round((cfg.relevance_weight / total) * 100) / 100;\n        cfg.urgency_weight = Math.round((cfg.urgency_weight / total) * 100) / 100;\n        cfg.value_weight = Math.round((1 - cfg.relevance_weight - cfg.urgency_weight) * 100) / 100;\n      }\n    }\n    seg.priority_rank = seg.priority_rank || (i + 1);\n    seg.client_id = clientData.client_id;\n  });\n\n  return [{\n    json: {\n      icp_segments: parsed.icp_segments,\n      segment_count: parsed.icp_segments.length,\n      warning: parsed._warning || null,\n      client_id: clientData.client_id,\n      client_name: clientData.client_name,\n      industry_category: clientData.industry_category,\n      service_type: clientData.service_type,\n      voice_brief: clientData.voice_brief,\n      best_past_clients: clientData.best_past_clients,\n      proof_assets: clientData.proof_assets\n    }\n  }];\n\n} catch (e) {\n  throw new Error(`ICP parse failed: ${e.message}. Raw: ${rawText?.substring(0, 200)}`);\n}"
+      },
+      "id": "wf02-parse-icp",
+      "name": "Code \u2014 Parse ICP Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Step 5: Prepare ICP_Segments rows for Google Sheets \u2500\u2500\nconst data = $input.first().json;\nconst segments = data.icp_segments;\n\n// Return one item per segment for the next GSheets append node\nreturn segments.map((seg, i) => ({\n  json: {\n    segment_id: `${data.client_id}-SEG-${i + 1}`,\n    client_id: data.client_id,\n    segment_name: seg.segment_name || `Segment ${i + 1}`,\n    framework: seg.framework || (data.service_type === 'Product' ? 'PRISM' : 'OICP'),\n    target_industries: (seg.target_industries || []).join(', '),\n    target_titles: (seg.target_titles || []).join(', '),\n    company_size_min: seg.company_size_min || 0,\n    company_size_max: seg.company_size_max || 0,\n    geography: (seg.geography || []).join(', '),\n    min_order_value: seg.min_order_value || '',\n    relevance_weight: seg.demand_signal_config?.relevance_weight || 0.33,\n    urgency_weight: seg.demand_signal_config?.urgency_weight || 0.33,\n    value_weight: seg.demand_signal_config?.value_weight || 0.34,\n    signal_keywords: (seg.demand_signal_config?.signal_keywords || []).join(', '),\n    priority_rank: seg.priority_rank || (i + 1),\n    created_at: new Date().toISOString(),\n    // Pass through for downstream nodes\n    _client_name: data.client_name,\n    _industry_category: data.industry_category,\n    _service_type: data.service_type,\n    _voice_brief: data.voice_brief,\n    _best_past_clients: data.best_past_clients,\n    _proof_assets: data.proof_assets,\n    _segment_count: data.segment_count,\n    _warning: data.warning,\n    _all_segments_json: JSON.stringify(data.icp_segments)\n  }\n}));"
+      },
+      "id": "wf02-prepare-segments",
+      "name": "Code \u2014 Prepare Segment Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "ICP_Segments"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "segment_id",
+              "fieldValue": "={{ $json.segment_id }}"
+            },
+            {
+              "column": "client_id",
+              "fieldValue": "={{ $json.client_id }}"
+            },
+            {
+              "column": "segment_name",
+              "fieldValue": "={{ $json.segment_name }}"
+            },
+            {
+              "column": "framework",
+              "fieldValue": "={{ $json.framework }}"
+            },
+            {
+              "column": "target_industries",
+              "fieldValue": "={{ $json.target_industries }}"
+            },
+            {
+              "column": "target_titles",
+              "fieldValue": "={{ $json.target_titles }}"
+            },
+            {
+              "column": "company_size_min",
+              "fieldValue": "={{ $json.company_size_min }}"
+            },
+            {
+              "column": "company_size_max",
+              "fieldValue": "={{ $json.company_size_max }}"
+            },
+            {
+              "column": "geography",
+              "fieldValue": "={{ $json.geography }}"
+            },
+            {
+              "column": "min_order_value",
+              "fieldValue": "={{ $json.min_order_value }}"
+            },
+            {
+              "column": "relevance_weight",
+              "fieldValue": "={{ $json.relevance_weight }}"
+            },
+            {
+              "column": "urgency_weight",
+              "fieldValue": "={{ $json.urgency_weight }}"
+            },
+            {
+              "column": "value_weight",
+              "fieldValue": "={{ $json.value_weight }}"
+            },
+            {
+              "column": "signal_keywords",
+              "fieldValue": "={{ $json.signal_keywords }}"
+            },
+            {
+              "column": "priority_rank",
+              "fieldValue": "={{ $json.priority_rank }}"
+            },
+            {
+              "column": "created_at",
+              "fieldValue": "={{ $json.created_at }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-write-segments",
+      "name": "GSheets \u2014 Write ICP_Segments",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Clients"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "industry_category",
+              "lookupValue": "={{ $json._industry_category }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-search-same-category",
+      "name": "GSheets \u2014 Search Same Category Clients",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      },
+      "operation": "read"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Step 7: Prepare input for Agent 2 (Differentiation) \u2500\u2500\nconst items = $input.all();\nconst segmentData = $('Code \u2014 Prepare Segment Rows').first().json;\n\n// Get all same-category clients EXCEPT the current one\nconst sameCategoryClients = [];\nfor (const item of items) {\n  const row = item.json;\n  if (row.client_id && row.client_id !== segmentData.client_id && row.outreach_fingerprint) {\n    try {\n      sameCategoryClients.push({\n        client_name: row.client_name || '',\n        outreach_fingerprint: typeof row.outreach_fingerprint === 'string'\n          ? JSON.parse(row.outreach_fingerprint)\n          : row.outreach_fingerprint\n      });\n    } catch (e) {\n      // Skip clients with unparseable fingerprints\n    }\n  }\n}\n\nconst newClient = {\n  client_name: segmentData._client_name,\n  industry_category: segmentData._industry_category,\n  service_type: segmentData._service_type,\n  voice_brief: segmentData._voice_brief,\n  best_past_clients: segmentData._best_past_clients,\n  proof_assets: segmentData._proof_assets || [],\n  icp_segments: JSON.parse(segmentData._all_segments_json || '[]')\n};\n\nreturn [{\n  json: {\n    new_client: newClient,\n    existing_same_category_clients: sameCategoryClients,\n    has_competitors: sameCategoryClients.length > 0,\n    client_id: segmentData.client_id,\n    client_name: segmentData._client_name,\n    segment_count: segmentData._segment_count,\n    warning: segmentData._warning\n  }\n}];"
+      },
+      "id": "wf02-prepare-agent2",
+      "name": "Code \u2014 Prepare Agent 2 Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.CLAUDE_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-20250514\",\n  \"max_tokens\": 1024,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"You are a positioning strategist for a B2B outreach agency. Multiple clients in the same industry vertical are running outbound campaigns simultaneously. Your job is to give each client a unique outreach fingerprint so their messages never feel like copies of each other to shared prospects.\\n\\nA fingerprint defines the STYLE and ANGLE of outreach \u2014 not the content itself. It should reflect each client's genuine strengths while being clearly distinct from others in the same category.\\n\\nFingerprint dimensions to differentiate:\\n- strategy_axes: the 2 core value propositions used as primary hooks\\n- cadence_type: the structural approach to message sequencing (insight-led, question-first, case-study-heavy)\\n- tone: voice register (authoritative expert vs. peer-level vs. challenger)\\n- proof_type: what kind of social proof anchors credibility\\n- email_format: paragraph structure and length style\\n- cta_style: what action is being asked for\\n\\nRules:\\n- The new client's fingerprint must NOT overlap more than 2/6 dimensions with any existing client\\n- Fingerprint must be authentic to the client's actual voice_brief and proof_assets\\n- Do not invent proof types the client doesn't have\\n\\nOutput Schema:\\n{\\n  \\\"outreach_fingerprint\\\": {\\n    \\\"strategy_axes\\\": \\\"string\\\",\\n    \\\"cadence_type\\\": \\\"string\\\",\\n    \\\"tone\\\": \\\"string\\\",\\n    \\\"proof_type\\\": \\\"string\\\",\\n    \\\"email_format\\\": \\\"string\\\",\\n    \\\"cta_style\\\": \\\"string\\\"\\n  },\\n  \\\"differentiation_notes\\\": \\\"string\\\"\\n}\\n\\nAssign a unique outreach fingerprint to this new client.\\n\\nNew Client:\\n{{ JSON.stringify($json.new_client) }}\\n\\nExisting same-category clients already running (their fingerprints must NOT be copied):\\n{{ JSON.stringify($json.existing_same_category_clients) }}\\n\\nReturn ONLY valid JSON. No explanation text.\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf02-claude-differentiation",
+      "name": "HTTP \u2014 Claude Agent 2 (Differentiation)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Step 8: Parse fingerprint response \u2500\u2500\nconst response = $input.first().json;\nconst agentInput = $('Code \u2014 Prepare Agent 2 Input').first().json;\n\ntry {\n  let rawText = '';\n  if (response.content && Array.isArray(response.content)) {\n    rawText = response.content.map(c => c.text || '').join('');\n  } else if (typeof response === 'string') {\n    rawText = response;\n  } else {\n    rawText = JSON.stringify(response);\n  }\n\n  // Clean markdown code fences\n  rawText = rawText.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n\n  const parsed = JSON.parse(rawText);\n\n  if (!parsed.outreach_fingerprint) {\n    throw new Error('Missing outreach_fingerprint in Claude response');\n  }\n\n  return [{\n    json: {\n      client_id: agentInput.client_id,\n      client_name: agentInput.client_name,\n      outreach_fingerprint: parsed.outreach_fingerprint,\n      outreach_fingerprint_json: JSON.stringify(parsed.outreach_fingerprint),\n      differentiation_notes: parsed.differentiation_notes || '',\n      segment_count: agentInput.segment_count,\n      warning: agentInput.warning,\n      has_competitors: agentInput.has_competitors\n    }\n  }];\n\n} catch (e) {\n  // Fallback: assign default fingerprint\n  return [{\n    json: {\n      client_id: agentInput.client_id,\n      client_name: agentInput.client_name,\n      outreach_fingerprint: {\n        strategy_axes: 'Value-driven + Industry expertise',\n        cadence_type: 'Insight-led',\n        tone: 'Professional peer-level',\n        proof_type: 'Process transparency + results narrative',\n        email_format: 'Short punchy paragraphs',\n        cta_style: '15-min call'\n      },\n      outreach_fingerprint_json: JSON.stringify({\n        strategy_axes: 'Value-driven + Industry expertise',\n        cadence_type: 'Insight-led',\n        tone: 'Professional peer-level',\n        proof_type: 'Process transparency + results narrative',\n        email_format: 'Short punchy paragraphs',\n        cta_style: '15-min call'\n      }),\n      differentiation_notes: `Default fingerprint assigned \u2014 Agent 2 parse error: ${e.message}`,\n      segment_count: agentInput.segment_count,\n      warning: `Agent 2 fallback: ${e.message}`,\n      has_competitors: agentInput.has_competitors\n    }\n  }];\n}"
+      },
+      "id": "wf02-parse-fingerprint",
+      "name": "Code \u2014 Parse Fingerprint",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Clients"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "client_id",
+              "lookupValue": "={{ $json.client_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "outreach_fingerprint",
+              "fieldValue": "={{ $json.outreach_fingerprint_json }}"
+            },
+            {
+              "column": "differentiation_notes",
+              "fieldValue": "={{ $json.differentiation_notes }}"
+            },
+            {
+              "column": "status",
+              "fieldValue": "Active"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-update-client",
+      "name": "GSheets \u2014 Update Client (Active)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2640,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      },
+      "operation": "update"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Campaigns"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "campaign_id",
+              "fieldValue": "={{ 'CAMP-' + $json.client_id + '-1' }}"
+            },
+            {
+              "column": "campaign_name",
+              "fieldValue": "={{ $json.client_name }} \u2014 Campaign 1"
+            },
+            {
+              "column": "client_id",
+              "fieldValue": "={{ $json.client_id }}"
+            },
+            {
+              "column": "status",
+              "fieldValue": "DRAFT"
+            },
+            {
+              "column": "cadence_type",
+              "fieldValue": "={{ $('Code \u2014 Parse Fingerprint').item.json.outreach_fingerprint.cadence_type || 'Insight-led' }}"
+            },
+            {
+              "column": "email_warmup_status",
+              "fieldValue": "Not_Started"
+            },
+            {
+              "column": "start_date",
+              "fieldValue": "={{ new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] }}"
+            },
+            {
+              "column": "created_at",
+              "fieldValue": "={{ new Date().toISOString() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-create-campaign",
+      "name": "GSheets \u2014 Create Campaign (DRAFT)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2860,
+        360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"alert_type\": \"new_client_onboarded\",\n  \"channel\": \"#new-clients\",\n  \"client_name\": \"{{ $('Code \u2014 Parse Fingerprint').item.json.client_name }}\",\n  \"client_id\": \"{{ $('Code \u2014 Parse Fingerprint').item.json.client_id }}\",\n  \"segment_count\": {{ $('Code \u2014 Parse Fingerprint').item.json.segment_count || 0 }},\n  \"start_date\": \"{{ new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] }}\",\n  \"has_competitors\": {{ $('Code \u2014 Parse Fingerprint').item.json.has_competitors || false }},\n  \"warning\": \"{{ $('Code \u2014 Parse Fingerprint').item.json.warning || '' }}\"\n}",
+        "options": {}
+      },
+      "id": "wf02-slack-success",
+      "name": "HTTP \u2014 WF-15 Slack Success",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({\n  status: 'onboarded',\n  client_id: $('Code \u2014 Parse Fingerprint').item.json.client_id,\n  client_name: $('Code \u2014 Parse Fingerprint').item.json.client_name,\n  segment_count: $('Code \u2014 Parse Fingerprint').item.json.segment_count,\n  fingerprint: $('Code \u2014 Parse Fingerprint').item.json.outreach_fingerprint,\n  campaign_starts: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]\n}) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf02-respond-success",
+      "name": "Respond \u2014 Onboarding Complete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3300,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \u2500\u2500 WF-02 Error Handler: Log and alert \u2500\u2500\nconst error = $input.first().json;\nconst clientData = $('Code \u2014 Validate & Normalize').first().json;\n\nreturn [{\n  json: {\n    client_id: clientData.client_id,\n    client_name: clientData.client_name,\n    error_message: error.message || 'Unknown WF-02 error',\n    workflow: 'WF-02'\n  }\n}];"
+      },
+      "id": "wf02-error-handler",
+      "name": "Code \u2014 Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Clients"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "client_id",
+              "lookupValue": "={{ $json.client_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "status",
+              "fieldValue": "Onboarding_Error"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-update-error-status",
+      "name": "GSheets \u2014 Set Onboarding_Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        600
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      },
+      "operation": "update"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GSHEET_SPREADSHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Error_Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            {
+              "column": "workflow",
+              "fieldValue": "WF-02"
+            },
+            {
+              "column": "error_message",
+              "fieldValue": "={{ $json.error_message || 'Unknown error in WF-02' }}"
+            },
+            {
+              "column": "client_id",
+              "fieldValue": "={{ $json.client_id }}"
+            },
+            {
+              "column": "client_name",
+              "fieldValue": "={{ $json.client_name }}"
+            },
+            {
+              "column": "timestamp",
+              "fieldValue": "={{ new Date().toISOString() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf02-error-log",
+      "name": "GSheets \u2014 Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        600
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"alert_type\": \"system_error\",\n  \"workflow\": \"WF-02\",\n  \"error\": \"{{ $json.error_message }}\",\n  \"client_name\": \"{{ $json.client_name }}\"\n}",
+        "options": {}
+      },
+      "id": "wf02-slack-error",
+      "name": "HTTP \u2014 WF-15 Slack Error",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        600
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook \u2014 Client Onboarding": {
+      "main": [
+        [
+          {
+            "node": "Code \u2014 Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code \u2014 Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "GSheets \u2014 Create Client Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSheets \u2014 Create Client Record": {
+      "main": [
+        [
+          {
+            "node": "HTTP \u2014 Claude Agent 1 (ICP Config)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP \u2014 Claude Agent 1 (ICP Config)": {
+      "main": [
+        [
+          {
+            "node": "Code \u2014 Parse ICP Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code \u2014 Parse ICP Response": {
+      "main": [
+        [
+          {
+            "node": "Code \u2014 Prepare Segment Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code \u2014 Prepare Segment Rows": {
+      "main": [
+        [
+          {
+            "node": "GSheets \u2014 Write ICP_Segments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSheets \u2014 Write ICP_Segments": {
+      "main": [
+        [
+          {
+            "node": "GSheets \u2014 Search Same Category Clients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSheets \u2014 Search Same Category Clients": {
+      "main": [
+        [
+          {
+            "node": "Code \u2014 Prepare Agent 2 Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code \u2014 Prepare Agent 2 Input": {
+      "main": [
+        [
+          {
+            "node": "HTTP \u2014 Claude Agent 2 (Differentiation)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP \u2014 Claude Agent 2 (Differentiation)": {
+      "main": [
+        [
+          {
+            "node": "Code \u2014 Parse Fingerprint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code \u2014 Parse Fingerprint": {
+      "main": [
+        [
+          {
+            "node": "GSheets \u2014 Update Client (Active)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSheets \u2014 Update Client (Active)": {
+      "main": [
+        [
+          {
+            "node": "GSheets \u2014 Create Campaign (DRAFT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSheets \u2014 Create Campaign (DRAFT)": {
+      "main": [
+        [
+          {
+            "node": "HTTP \u2014 WF-15 Slack Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP \u2014 WF-15 Slack Success": {
+      "main": [
+        [
+          {
+            "node": "Respond \u2014 Onboarding Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "WF-02_client_onboarding_icp"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "salescrew"
+    },
+    {
+      "name": "phase-3"
+    },
+    {
+      "name": "onboarding"
+    }
+  ],
+  "pinData": {},
+  "active": false
+}

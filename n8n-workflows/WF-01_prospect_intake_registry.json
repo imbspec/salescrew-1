@@ -1,0 +1,523 @@
+{
+  "name": "WF-01_prospect_intake_registry",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "clay-prospect-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf01-webhook",
+      "name": "Webhook — Receive Clay POST",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "clay-prospect-intake"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"full_name\": \"{{ $json.body.full_name || $json.body.name || '' }}\",\n  \"email\": \"{{ ($json.body.email || '').toLowerCase().trim() }}\",\n  \"company_name\": \"{{ $json.body.company_name || $json.body.company || '' }}\",\n  \"company_domain\": \"{{ $json.body.company_domain || $json.body.domain || '' }}\",\n  \"title\": \"{{ $json.body.title || $json.body.job_title || '' }}\",\n  \"industry\": \"{{ $json.body.industry || '' }}\",\n  \"linkedin_url\": \"{{ $json.body.linkedin_url || $json.body.linkedin || '' }}\",\n  \"fit_score\": {{ $json.body.fit_score || 0 }},\n  \"email_status\": \"{{ $json.body.email_status || 'Unknown' }}\",\n  \"phone\": \"{{ $json.body.phone || '' }}\",\n  \"seniority_level\": \"{{ $json.body.seniority_level || $json.body.seniority || '' }}\",\n  \"client_id\": \"{{ $json.body.client_id || '' }}\",\n  \"campaign_id\": \"{{ $json.body.campaign_id || '' }}\",\n  \"industry_category\": \"{{ $json.body.industry_category || $json.body.industry || '' }}\",\n  \"clay_raw\": {{ JSON.stringify($json.body) }},\n  \"received_at\": \"{{ new Date().toISOString() }}\"\n}",
+        "options": {}
+      },
+      "id": "wf01-normalize",
+      "name": "SET — Normalize Clay Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "email-invalid",
+              "leftValue": "={{ $json.email_status }}",
+              "rightValue": "Invalid",
+              "operator": { "type": "string", "operation": "equals" }
+            },
+            {
+              "id": "email-empty",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf01-if-invalid",
+      "name": "IF — Email Invalid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Rejected_Intake" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "email", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" },
+            { "column": "full_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.full_name }}" },
+            { "column": "company_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_name }}" },
+            { "column": "reason", "fieldValue": "Invalid email from Clay" },
+            { "column": "raw_payload", "fieldValue": "={{ JSON.stringify($('SET — Normalize Clay Fields').item.json.clay_raw) }}" },
+            { "column": "rejected_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-log-rejected",
+      "name": "GSheets — Log Rejected Intake",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 160],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', reason: 'Invalid email', email: $('SET — Normalize Clay Fields').item.json.email }) }}",
+        "options": { "responseCode": 400 }
+      },
+      "id": "wf01-respond-rejected",
+      "name": "Respond — 400 Rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/registry-check",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"email\": \"{{ $json.email }}\",\n  \"company_name\": \"{{ $json.company_name }}\",\n  \"industry_category\": \"{{ $json.industry_category }}\",\n  \"client_id\": \"{{ $json.client_id }}\",\n  \"campaign_id\": \"{{ $json.campaign_id }}\"\n}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "wf01-registry-check",
+      "name": "HTTP — WF-10 Registry Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 420]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "block-check",
+              "leftValue": "={{ $json.result }}",
+              "rightValue": "Block",
+              "operator": { "type": "string", "operation": "equals" }
+            },
+            {
+              "id": "perm-block-check",
+              "leftValue": "={{ $json.result }}",
+              "rightValue": "Permanent_Block",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf01-if-blocked",
+      "name": "IF — Registry Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 420]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "prospect_id", "fieldValue": "={{ 'P-' + Date.now() + '-' + Math.random().toString(36).substr(2,5) }}" },
+            { "column": "full_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.full_name }}" },
+            { "column": "email", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" },
+            { "column": "company_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_name }}" },
+            { "column": "company_domain", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_domain }}" },
+            { "column": "title", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.title }}" },
+            { "column": "industry", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.industry }}" },
+            { "column": "linkedin_url", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.linkedin_url }}" },
+            { "column": "fit_score", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.fit_score }}" },
+            { "column": "seniority_level", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.seniority_level }}" },
+            { "column": "client_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.client_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.campaign_id }}" },
+            { "column": "sequence_status", "fieldValue": "BLOCKED" },
+            { "column": "registry_status", "fieldValue": "Blocked" },
+            { "column": "block_reason", "fieldValue": "={{ $('HTTP — WF-10 Registry Check').item.json.block_reason || 'Registry collision' }}" },
+            { "column": "created_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-create-blocked-prospect",
+      "name": "GSheets — Create Blocked Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 260],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Collision_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "email", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" },
+            { "column": "company_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_name }}" },
+            { "column": "company_domain", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_domain }}" },
+            { "column": "industry_category", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.industry_category }}" },
+            { "column": "client_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.client_id }}" },
+            { "column": "blocking_client_id", "fieldValue": "={{ $('HTTP — WF-10 Registry Check').item.json.blocking_client_id || '' }}" },
+            { "column": "block_reason", "fieldValue": "={{ $('HTTP — WF-10 Registry Check').item.json.block_reason || 'Registry collision' }}" },
+            { "column": "blocked_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-collision-log",
+      "name": "GSheets — Log Collision",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 260],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"alert_type\": \"registry_block\",\n  \"prospect_email\": \"{{ $('SET — Normalize Clay Fields').item.json.email }}\",\n  \"company\": \"{{ $('SET — Normalize Clay Fields').item.json.company_name }}\",\n  \"block_reason\": \"{{ $('HTTP — WF-10 Registry Check').item.json.block_reason || 'Registry collision' }}\",\n  \"client_id\": \"{{ $('SET — Normalize Clay Fields').item.json.client_id }}\"\n}",
+        "options": {}
+      },
+      "id": "wf01-slack-blocked",
+      "name": "HTTP — WF-15 Slack Registry Block",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 260]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'blocked', reason: $('HTTP — WF-10 Registry Check').item.json.block_reason }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf01-respond-blocked",
+      "name": "Respond — Blocked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1980, 260]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "prospect_id", "fieldValue": "={{ 'P-' + Date.now() + '-' + Math.random().toString(36).substr(2,5) }}" },
+            { "column": "full_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.full_name }}" },
+            { "column": "email", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" },
+            { "column": "company_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_name }}" },
+            { "column": "company_domain", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_domain }}" },
+            { "column": "title", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.title }}" },
+            { "column": "industry", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.industry }}" },
+            { "column": "industry_category", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.industry_category }}" },
+            { "column": "linkedin_url", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.linkedin_url }}" },
+            { "column": "fit_score", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.fit_score }}" },
+            { "column": "seniority_level", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.seniority_level }}" },
+            { "column": "phone", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.phone }}" },
+            { "column": "whatsapp_ready", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.phone ? 'Pending_Check' : 'No_Phone' }}" },
+            { "column": "dream_client", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.fit_score >= 32 ? 'Yes' : 'No' }}" },
+            { "column": "client_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.client_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.campaign_id }}" },
+            { "column": "sequence_status", "fieldValue": "ENRICHED" },
+            { "column": "registry_status", "fieldValue": "Passed" },
+            { "column": "created_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-create-prospect",
+      "name": "GSheets — Create Prospect (Passed)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 540],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Master_Registry" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "email", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" },
+            { "column": "company_name", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_name }}" },
+            { "column": "company_domain", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.company_domain }}" },
+            { "column": "industry_category", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.industry_category }}" },
+            { "column": "client_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.client_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $('SET — Normalize Clay Fields').item.json.campaign_id }}" },
+            { "column": "cooling_expiry", "fieldValue": "={{ new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] }}" },
+            { "column": "permanent_block", "fieldValue": "false" },
+            { "column": "registered_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-create-registry",
+      "name": "GSheets — Register in Master_Registry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 540],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "fit-score-low",
+              "leftValue": "={{ $('SET — Normalize Clay Fields').item.json.fit_score }}",
+              "rightValue": 25,
+              "operator": { "type": "number", "operation": "lt" }
+            }
+          ]
+        }
+      },
+      "id": "wf01-if-lowfit",
+      "name": "IF — fit_score < 25?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 540]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "email", "lookupValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "sequence_status", "fieldValue": "BLOCKED" },
+            { "column": "block_reason", "fieldValue": "fit_score < 25" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-update-lowfit",
+      "name": "GSheets — Block Low fit_score",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1980, 440],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } },
+      "operation": "update"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'blocked', reason: 'fit_score < 25', fit_score: $('SET — Normalize Clay Fields').item.json.fit_score }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf01-respond-lowfit",
+      "name": "Respond — Low fit_score",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2200, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/research-intelligence",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prospect_id\": \"{{ $('GSheets — Create Prospect (Passed)').item.json.prospect_id || '' }}\",\n  \"email\": \"{{ $('SET — Normalize Clay Fields').item.json.email }}\",\n  \"company_name\": \"{{ $('SET — Normalize Clay Fields').item.json.company_name }}\",\n  \"company_domain\": \"{{ $('SET — Normalize Clay Fields').item.json.company_domain }}\",\n  \"title\": \"{{ $('SET — Normalize Clay Fields').item.json.title }}\",\n  \"industry\": \"{{ $('SET — Normalize Clay Fields').item.json.industry }}\",\n  \"linkedin_url\": \"{{ $('SET — Normalize Clay Fields').item.json.linkedin_url }}\",\n  \"client_id\": \"{{ $('SET — Normalize Clay Fields').item.json.client_id }}\",\n  \"campaign_id\": \"{{ $('SET — Normalize Clay Fields').item.json.campaign_id }}\"\n}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "wf01-trigger-research",
+      "name": "HTTP — Trigger WF-04 Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, 640]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "email", "lookupValue": "={{ $('SET — Normalize Clay Fields').item.json.email }}" }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "sequence_status", "fieldValue": "RESEARCH_PENDING" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-update-research-pending",
+      "name": "GSheets — Set RESEARCH_PENDING",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2200, 640],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } },
+      "operation": "update"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'accepted', sequence_status: 'RESEARCH_PENDING', email: $('SET — Normalize Clay Fields').item.json.email }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf01-respond-success",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2420, 640]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Error_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "workflow", "fieldValue": "WF-01" },
+            { "column": "error_message", "fieldValue": "={{ $json.message || 'Unknown error in WF-01' }}" },
+            { "column": "payload", "fieldValue": "={{ JSON.stringify($('SET — Normalize Clay Fields').item.json || {}) }}" },
+            { "column": "timestamp", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-error-log",
+      "name": "GSheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 800],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "GSHEETS_CREDENTIAL_ID", "name": "Google Sheets" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"alert_type\": \"system_error\",\n  \"workflow\": \"WF-01\",\n  \"error\": \"{{ $json.message || 'Unknown error' }}\",\n  \"prospect_email\": \"{{ $('SET — Normalize Clay Fields').item.json.email || 'unknown' }}\"\n}",
+        "options": {}
+      },
+      "id": "wf01-slack-error",
+      "name": "HTTP — WF-15 Slack Error Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 800]
+    }
+  ],
+  "connections": {
+    "Webhook — Receive Clay POST": {
+      "main": [
+        [{ "node": "SET — Normalize Clay Fields", "type": "main", "index": 0 }]
+      ]
+    },
+    "SET — Normalize Clay Fields": {
+      "main": [
+        [{ "node": "IF — Email Invalid?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Email Invalid?": {
+      "main": [
+        [{ "node": "GSheets — Log Rejected Intake", "type": "main", "index": 0 }],
+        [{ "node": "HTTP — WF-10 Registry Check", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Log Rejected Intake": {
+      "main": [
+        [{ "node": "Respond — 400 Rejected", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — WF-10 Registry Check": {
+      "main": [
+        [{ "node": "IF — Registry Blocked?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Registry Blocked?": {
+      "main": [
+        [{ "node": "GSheets — Create Blocked Prospect", "type": "main", "index": 0 }],
+        [{ "node": "GSheets — Create Prospect (Passed)", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Create Blocked Prospect": {
+      "main": [
+        [{ "node": "GSheets — Log Collision", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Log Collision": {
+      "main": [
+        [{ "node": "HTTP — WF-15 Slack Registry Block", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — WF-15 Slack Registry Block": {
+      "main": [
+        [{ "node": "Respond — Blocked", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Create Prospect (Passed)": {
+      "main": [
+        [{ "node": "GSheets — Register in Master_Registry", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Register in Master_Registry": {
+      "main": [
+        [{ "node": "IF — fit_score < 25?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — fit_score < 25?": {
+      "main": [
+        [{ "node": "GSheets — Block Low fit_score", "type": "main", "index": 0 }],
+        [{ "node": "HTTP — Trigger WF-04 Research", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Block Low fit_score": {
+      "main": [
+        [{ "node": "Respond — Low fit_score", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Trigger WF-04 Research": {
+      "main": [
+        [{ "node": "GSheets — Set RESEARCH_PENDING", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Set RESEARCH_PENDING": {
+      "main": [
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "WF-01_prospect_intake_registry"
+  },
+  "staticData": null,
+  "tags": [{ "name": "salescrew" }, { "name": "phase-3" }, { "name": "intake" }],
+  "pinData": {},
+  "active": false
+}

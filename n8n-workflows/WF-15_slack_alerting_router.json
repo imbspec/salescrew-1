@@ -1,0 +1,135 @@
+{
+  "name": "WF-15 Slack Alerting Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf15-webhook",
+      "name": "Webhook — Receive Alert",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Route alert_type to correct Slack channel + emoji\nconst routeMap = {\n  registry_block:    { channel: '#registry-blocks',  emoji: '🛡️' },\n  hot_lead:          { channel: '#hot-leads',         emoji: '🔥' },\n  qa_review:         { channel: '#qa-review',         emoji: '👀' },\n  escalation:        { channel: '#escalations',       emoji: '🔥' },\n  system_error:      { channel: '#system-errors',     emoji: '⚠️' },\n  unsubscribe:       { channel: '#unsubscribes',      emoji: '🚫' },\n  campaign_complete: { channel: '#new-clients',       emoji: '✅' },\n  sla_breach:        { channel: '#hot-leads',         emoji: '⏰' }\n};\n\nconst alertType = $input.item.json.body.alert_type || 'system_error';\nconst route = routeMap[alertType] || routeMap.system_error;\n\nconst urgency = $input.item.json.body.urgency || 'Low';\nconst message = $input.item.json.body.message || 'No message provided';\nconst metadata = $input.item.json.body.metadata || {};\nconst prospectId = $input.item.json.body.prospect_id || null;\nconst clientId = $input.item.json.body.client_id || null;\nconst recordUrl = $input.item.json.body.airtable_record_url || null;\n\n// Build formatted message\nlet slackText = `${route.emoji} *${alertType.replace(/_/g, ' ').toUpperCase()}*\\n${message}`;\n\nif (prospectId) slackText += `\\n• Prospect: \\`${prospectId}\\``;\nif (clientId) slackText += `\\n• Client: \\`${clientId}\\``;\nif (recordUrl) slackText += `\\n• <${recordUrl}|View Record>`;\n\nfor (const [key, val] of Object.entries(metadata)) {\n  slackText += `\\n• ${key}: ${val}`;\n}\n\nif (urgency === 'High') {\n  slackText += `\\n\\n🚨 *SLA: Requires immediate attention*`;\n}\n\nreturn {\n  json: {\n    slackChannel: route.channel,\n    slackText: slackText,\n    alertType: alertType,\n    urgency: urgency,\n    isCritical: urgency === 'High' && alertType === 'system_error'\n  }\n};"
+      },
+      "id": "wf15-route",
+      "name": "Code — Route to Channel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": "={{ $json.slackChannel }}",
+        "text": "={{ $json.slackText }}",
+        "otherOptions": {
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "id": "wf15-slack-post",
+      "name": "Slack — Post to Channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [680, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "SLACK_CREDENTIAL_ID",
+          "name": "Slack Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.isCritical }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "wf15-critical-check",
+      "name": "IF — Critical System Error?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": "#urgent",
+        "text": "=🚨 *CRITICAL SYSTEM ERROR*\n\n{{ $('Code — Route to Channel').item.json.slackText }}",
+        "otherOptions": {}
+      },
+      "id": "wf15-critical-dm",
+      "name": "Slack — Post Critical to #urgent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1120, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "SLACK_CREDENTIAL_ID",
+          "name": "Slack Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\", \"channel\": \"{{ $('Code — Route to Channel').item.json.slackChannel }}\" }"
+      },
+      "id": "wf15-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 400]
+    }
+  ],
+  "connections": {
+    "Webhook — Receive Alert": {
+      "main": [
+        [{ "node": "Code — Route to Channel", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Route to Channel": {
+      "main": [
+        [{ "node": "Slack — Post to Channel", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — Post to Channel": {
+      "main": [
+        [{ "node": "IF — Critical System Error?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Critical System Error?": {
+      "main": [
+        [{ "node": "Slack — Post Critical to #urgent", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — Post Critical to #urgent": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "Salescrew" },
+    { "name": "Infrastructure" }
+  ],
+  "pinData": {}
+}

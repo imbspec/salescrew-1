@@ -1,0 +1,328 @@
+{
+  "name": "WF-03_company_research_agentic",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "research-prospect",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf03-webhook",
+      "name": "Webhook — Research Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "research-prospect"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-03 Step 1: Validate research input ──\nconst body = $input.first().json.body || $input.first().json;\n\nconst required = ['prospect_id', 'company_name', 'client_id'];\nconst missing = required.filter(f => !body[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required research fields: ${missing.join(', ')}`);\n}\n\nreturn [{\n  json: {\n    prospect_id: body.prospect_id,\n    company_name: body.company_name.trim(),\n    company_domain: body.company_domain || '',\n    contact_full_name: body.contact_full_name || body.full_name || '',\n    contact_title: body.contact_title || body.title || '',\n    linkedin_url: body.linkedin_url || '',\n    industry: body.industry || '',\n    client_id: body.client_id,\n    client_service_description: body.client_service_description || '',\n    service_type: body.service_type || 'Service',\n    fit_score: body.fit_score || 0,\n    signal_action: body.signal_action || null,\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf03-validate",
+      "name": "Code — Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "fit-check",
+              "leftValue": "={{ $json.fit_score }}",
+              "rightValue": 25,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ]
+        }
+      },
+      "id": "wf03-if-fit",
+      "name": "IF — Fit Score ≥ 25?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "service-type",
+              "leftValue": "={{ $json.service_type }}",
+              "rightValue": "Service",
+              "operator": { "type": "string", "operation": "equals" }
+            },
+            {
+              "id": "signal-not-discard",
+              "leftValue": "={{ $json.signal_action }}",
+              "rightValue": "Discard",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ]
+        }
+      },
+      "id": "wf03-if-eligible",
+      "name": "IF — Eligible for Research?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"sonar\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a business research assistant. Return the latest news, press releases, and significant company events from the past 6 months.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Research the company: {{ $json.company_name }} ({{ $json.company_domain }}). Industry: {{ $json.industry }}. Find: recent announcements, leadership changes, funding, expansion plans, partnerships, and any procurement signals.\"\n    }\n  ],\n  \"max_tokens\": 1500\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf03-perplexity",
+      "name": "HTTP — Perplexity Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 200],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.CLAUDE_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 2000,\n  \"system\": \"You are the Research Intelligence Agent for Salescrew. Analyze all provided data and produce a structured Research Brief. Your output MUST be valid JSON matching this schema exactly:\\n{\\n  \\\"company_summary\\\": \\\"string (2-3 sentences)\\\",\\n  \\\"trigger_events\\\": [{\\\"event\\\": \\\"string\\\", \\\"date\\\": \\\"string\\\", \\\"source\\\": \\\"url\\\"}],\\n  \\\"personalization_hooks\\\": [{\\\"hook_text\\\": \\\"string\\\", \\\"confidence\\\": \\\"number 0-100\\\"}],\\n  \\\"pain_hypothesis\\\": \\\"string\\\",\\n  \\\"conversation_angle\\\": \\\"string\\\",\\n  \\\"urgency_level\\\": \\\"High | Medium | Low\\\",\\n  \\\"research_confidence_score\\\": \\\"number 0-100\\\",\\n  \\\"research_sources\\\": [\\\"url\\\"]\\n}\\nReturn up to 3 trigger events and exactly 3 personalization hooks. If data is sparse, lower confidence_score accordingly.\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Research Brief Request:\\n\\nProspect: {{ $('Code — Validate Input').item.json.contact_full_name }} ({{ $('Code — Validate Input').item.json.contact_title }})\\nCompany: {{ $('Code — Validate Input').item.json.company_name }}\\nDomain: {{ $('Code — Validate Input').item.json.company_domain }}\\nIndustry: {{ $('Code — Validate Input').item.json.industry }}\\nClient Service: {{ $('Code — Validate Input').item.json.client_service_description }}\\n\\nPerplexity Research Output:\\n{{ $json.choices[0].message.content }}\\n\\nLinkedIn URL: {{ $('Code — Validate Input').item.json.linkedin_url }}\\n\\nProduce the Research Brief JSON.\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "wf03-claude-research",
+      "name": "HTTP — Claude Research Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 200],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 15000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-03: Parse Claude Research Brief response ──\nconst response = $input.first().json;\nconst prospectData = $('Code — Validate Input').first().json;\n\nlet brief;\ntry {\n  const rawText = response.content[0].text;\n  // Extract JSON from possible markdown code fences\n  const jsonMatch = rawText.match(/```json\\n?([\\s\\S]*?)\\n?```/) || [null, rawText];\n  brief = JSON.parse(jsonMatch[1]);\n} catch (e) {\n  throw new Error(`Failed to parse Claude Research Brief: ${e.message}`);\n}\n\n// Validate confidence score\nconst confidence = brief.research_confidence_score || 0;\n\nreturn [{\n  json: {\n    prospect_id: prospectData.prospect_id,\n    client_id: prospectData.client_id,\n    company_name: prospectData.company_name,\n    company_summary: brief.company_summary || '',\n    trigger_events: JSON.stringify(brief.trigger_events || []),\n    personalization_hooks: JSON.stringify(brief.personalization_hooks || []),\n    pain_hypothesis: brief.pain_hypothesis || '',\n    conversation_angle: brief.conversation_angle || '',\n    urgency_level: brief.urgency_level || 'Low',\n    research_confidence_score: confidence,\n    research_sources: JSON.stringify(brief.research_sources || []),\n    research_completed_at: new Date().toISOString(),\n    sequence_status: confidence >= 60 ? 'Strategy_Pending' : 'Blocked',\n    blocked_reason: confidence < 60 ? 'Low research confidence: ' + confidence : ''\n  }\n}];"
+      },
+      "id": "wf03-parse-brief",
+      "name": "Code — Parse Research Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "company_summary", "fieldValue": "={{ $json.company_summary }}" },
+            { "column": "trigger_events", "fieldValue": "={{ $json.trigger_events }}" },
+            { "column": "personalization_hooks", "fieldValue": "={{ $json.personalization_hooks }}" },
+            { "column": "pain_hypothesis", "fieldValue": "={{ $json.pain_hypothesis }}" },
+            { "column": "conversation_angle", "fieldValue": "={{ $json.conversation_angle }}" },
+            { "column": "urgency_level", "fieldValue": "={{ $json.urgency_level }}" },
+            { "column": "research_confidence_score", "fieldValue": "={{ $json.research_confidence_score }}" },
+            { "column": "research_sources", "fieldValue": "={{ $json.research_sources }}" },
+            { "column": "research_completed_at", "fieldValue": "={{ $json.research_completed_at }}" },
+            { "column": "sequence_status", "fieldValue": "={{ $json.sequence_status }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf03-gsheet-update",
+      "name": "GSheets — Update Prospect Research",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1760, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "low-confidence",
+              "leftValue": "={{ $json.research_confidence_score }}",
+              "rightValue": 60,
+              "operator": { "type": "number", "operation": "lt" }
+            }
+          ]
+        }
+      },
+      "id": "wf03-if-low-confidence",
+      "name": "IF — Confidence < 60?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1980, 200]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=🔬 *Low Research Confidence Alert*\n\n*Prospect:* {{ $('Code — Validate Input').item.json.contact_full_name }}\n*Company:* {{ $('Code — Validate Input').item.json.company_name }}\n*Confidence:* {{ $json.research_confidence_score }}/100\n*Prospect ID:* {{ $json.prospect_id }}\n*Client ID:* {{ $json.client_id }}\n\n⚠️ Research confidence below 60 — prospect blocked from outreach. Manual review required.",
+        "otherOptions": {}
+      },
+      "id": "wf03-slack-low-conf",
+      "name": "Slack — Low Confidence Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2200, 100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"complete\",\n  \"prospect_id\": \"{{ $('Code — Validate Input').item.json.prospect_id }}\",\n  \"research_confidence_score\": {{ $('Code — Parse Research Brief').item.json.research_confidence_score }},\n  \"sequence_status\": \"{{ $('Code — Parse Research Brief').item.json.sequence_status }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf03-respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"skipped\",\n  \"reason\": \"fit_score_below_25\",\n  \"prospect_id\": \"{{ $json.prospect_id }}\",\n  \"fit_score\": {{ $json.fit_score }}\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf03-respond-skip-fit",
+      "name": "Respond — Skipped (Low Fit)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [880, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"skipped\",\n  \"reason\": \"signal_discard\",\n  \"prospect_id\": \"{{ $json.prospect_id }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf03-respond-skip-signal",
+      "name": "Respond — Skipped (Discard Signal)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 400]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Error_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "workflow", "fieldValue": "WF-03_company_research" },
+            { "column": "error_message", "fieldValue": "={{ $json.error.message || 'Unknown error' }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $('Code — Validate Input').item.json.prospect_id || '' }}" },
+            { "column": "timestamp", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf03-error-log",
+      "name": "GSheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 500]
+    }
+  ],
+  "connections": {
+    "Webhook — Research Trigger": {
+      "main": [
+        [{ "node": "Code — Validate Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Validate Input": {
+      "main": [
+        [{ "node": "IF — Fit Score ≥ 25?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Fit Score ≥ 25?": {
+      "main": [
+        [{ "node": "IF — Eligible for Research?", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Skipped (Low Fit)", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Eligible for Research?": {
+      "main": [
+        [{ "node": "HTTP — Perplexity Research", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Skipped (Discard Signal)", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Perplexity Research": {
+      "main": [
+        [{ "node": "HTTP — Claude Research Agent", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Claude Research Agent": {
+      "main": [
+        [{ "node": "Code — Parse Research Brief", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Parse Research Brief": {
+      "main": [
+        [{ "node": "GSheets — Update Prospect Research", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Update Prospect Research": {
+      "main": [
+        [{ "node": "IF — Confidence < 60?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Confidence < 60?": {
+      "main": [
+        [{ "node": "Slack — Low Confidence Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — Low Confidence Alert": {
+      "main": [
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "WF-03_company_research_agentic"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "research" },
+    { "name": "claude-agent" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T06:30:00.000Z",
+  "versionId": "wf03-v1"
+}

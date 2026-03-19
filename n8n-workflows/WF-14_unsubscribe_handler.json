@@ -1,0 +1,411 @@
+{
+  "name": "WF-14 Unsubscribe Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "unsubscribe",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf14-webhook",
+      "name": "Webhook — Unsubscribe Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Normalize unsubscribe event from different sources\n// Sources: Instantly webhook, WA opt-out, WF-08 classification\nconst body = $input.item.json.body || $input.item.json;\n\nconst email = (body.prospect_email || body.email || '').toLowerCase().trim();\nconst phone = body.whatsapp_number || body.phone || null;\nconst channel = body.trigger_channel || body.channel || 'Email';\nconst timestamp = body.trigger_timestamp || body.timestamp || new Date().toISOString();\nconst prospectId = body.prospect_id || null;\nconst reason = body.opt_out_reason || body.reason || 'Unsubscribe request';\n\nreturn {\n  json: {\n    email,\n    phone,\n    channel,\n    timestamp,\n    prospectId,\n    reason,\n    processStartedAt: new Date().toISOString()\n  }\n};"
+      },
+      "id": "wf14-normalize",
+      "name": "Code — Normalize Unsub Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Prospects"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "email",
+              "lookupValue": "={{ $json.email }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf14-lookup-prospect",
+      "name": "GSheets — Lookup Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Prospects"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $('Code — Normalize Unsub Event').item.json.email }}",
+            "sequence_status": "UNSUBSCRIBED",
+            "unsubscribed_at": "={{ $('Code — Normalize Unsub Event').item.json.timestamp }}",
+            "unsubscribe_channel": "={{ $('Code — Normalize Unsub Event').item.json.channel }}"
+          },
+          "matchingColumns": ["email"]
+        },
+        "options": {}
+      },
+      "id": "wf14-update-prospect",
+      "name": "GSheets — Set UNSUBSCRIBED",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [900, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Messages"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "prospect_id",
+              "lookupValue": "={{ $('GSheets — Lookup Prospect').item.json.prospect_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf14-fetch-messages",
+      "name": "GSheets — Fetch Queued Messages",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1120, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Filter to only APPROVED (queued) messages that need blocking\nconst status = ($input.item.json.status || '').toUpperCase();\nif (status === 'APPROVED' || status === 'QA_PENDING' || status === 'HUMAN_REVIEW') {\n  return { json: { ...($input.item.json), new_status: 'BLOCKED' } };\n}\nreturn []; // Skip already sent/blocked messages"
+      },
+      "id": "wf14-filter-messages",
+      "name": "Code — Filter Active Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Messages"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "message_id": "={{ $json.message_id }}",
+            "status": "BLOCKED"
+          },
+          "matchingColumns": ["message_id"]
+        },
+        "options": {}
+      },
+      "id": "wf14-block-messages",
+      "name": "GSheets — Block Queued Messages",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1560, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Master_Registry"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "prospect_email": "={{ $('Code — Normalize Unsub Event').item.json.email }}",
+            "permanent_block": "TRUE",
+            "permanent_block_reason": "=Unsubscribe via {{ $('Code — Normalize Unsub Event').item.json.channel }}",
+            "permanent_block_at": "={{ $('Code — Normalize Unsub Event').item.json.timestamp }}"
+          },
+          "matchingColumns": ["prospect_email"]
+        },
+        "options": {}
+      },
+      "id": "wf14-permanent-block",
+      "name": "GSheets — Permanent Block Registry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1120, 420],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Compliance_Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "prospect_email": "={{ $('Code — Normalize Unsub Event').item.json.email }}",
+            "prospect_id": "={{ $('GSheets — Lookup Prospect').item.json.prospect_id }}",
+            "opt_out_type": "Unsubscribe",
+            "channel": "={{ $('Code — Normalize Unsub Event').item.json.channel }}",
+            "opt_out_reason": "={{ $('Code — Normalize Unsub Event').item.json.reason }}",
+            "trigger_timestamp": "={{ $('Code — Normalize Unsub Event').item.json.timestamp }}",
+            "processed_at": "={{ new Date().toISOString() }}",
+            "processed_within_seconds": "={{ Math.round((new Date() - new Date($('Code — Normalize Unsub Event').item.json.processStartedAt)) / 1000) }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "wf14-compliance-log",
+      "name": "GSheets — Log Compliance Record",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1340, 420],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "email-channel",
+              "leftValue": "={{ $('Code — Normalize Unsub Event').item.json.channel }}",
+              "rightValue": "Email",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf14-if-email",
+      "name": "IF — Email Channel?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.instantly.ai/api/v2/unsubscribes",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer {{ $env.INSTANTLY_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "email", "value": "={{ $('Code — Normalize Unsub Event').item.json.email }}" }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "retry": {
+            "maxTries": 5,
+            "retryInterval": 2000
+          }
+        }
+      },
+      "id": "wf14-instantly-unsub",
+      "name": "HTTP — Instantly Unsubscribe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "alert_type", "value": "unsubscribe" },
+            { "name": "message", "value": "={{ $('Code — Normalize Unsub Event').item.json.email }} unsubscribed via {{ $('Code — Normalize Unsub Event').item.json.channel }}. Permanent block applied. All queued sends cancelled." },
+            { "name": "prospect_id", "value": "={{ $('GSheets — Lookup Prospect').item.json.prospect_id || $('Code — Normalize Unsub Event').item.json.email }}" },
+            { "name": "client_id", "value": "={{ $('GSheets — Lookup Prospect').item.json.client_id || '' }}" },
+            { "name": "urgency", "value": "Medium" }
+          ]
+        },
+        "options": { "timeout": 5000 }
+      },
+      "id": "wf14-slack-alert",
+      "name": "HTTP — Alert WF-15 (Unsub)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 540]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\", \"email\": \"{{ $('Code — Normalize Unsub Event').item.json.email }}\", \"permanent_block\": true }"
+      },
+      "id": "wf14-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2000, 420]
+    }
+  ],
+  "connections": {
+    "Webhook — Unsubscribe Event": {
+      "main": [
+        [{ "node": "Code — Normalize Unsub Event", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Normalize Unsub Event": {
+      "main": [
+        [{ "node": "GSheets — Lookup Prospect", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Lookup Prospect": {
+      "main": [
+        [
+          { "node": "GSheets — Set UNSUBSCRIBED", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GSheets — Set UNSUBSCRIBED": {
+      "main": [
+        [
+          { "node": "GSheets — Fetch Queued Messages", "type": "main", "index": 0 },
+          { "node": "GSheets — Permanent Block Registry", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GSheets — Fetch Queued Messages": {
+      "main": [
+        [{ "node": "Code — Filter Active Messages", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Filter Active Messages": {
+      "main": [
+        [{ "node": "GSheets — Block Queued Messages", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Permanent Block Registry": {
+      "main": [
+        [{ "node": "GSheets — Log Compliance Record", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Log Compliance Record": {
+      "main": [
+        [{ "node": "IF — Email Channel?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Email Channel?": {
+      "main": [
+        [{ "node": "HTTP — Instantly Unsubscribe", "type": "main", "index": 0 }],
+        [{ "node": "HTTP — Alert WF-15 (Unsub)", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Instantly Unsubscribe": {
+      "main": [
+        [{ "node": "HTTP — Alert WF-15 (Unsub)", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Alert WF-15 (Unsub)": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "Salescrew" },
+    { "name": "Compliance" }
+  ],
+  "pinData": {}
+}

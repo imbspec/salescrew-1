@@ -1,0 +1,184 @@
+{
+  "name": "WF-10 Registry Check Gate",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "registry-check",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf10-webhook",
+      "name": "Webhook — Registry Check",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Extract and normalize inputs\nconst email = ($input.item.json.body.email || '').toLowerCase().trim();\nconst companyName = $input.item.json.body.company_name || '';\nconst industryCategory = $input.item.json.body.industry_category || '';\nconst clientId = $input.item.json.body.client_id || '';\nconst campaignId = $input.item.json.body.campaign_id || '';\n\nreturn {\n  json: {\n    email,\n    companyName,\n    industryCategory,\n    clientId,\n    campaignId\n  }\n};"
+      },
+      "id": "wf10-normalize",
+      "name": "Code — Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Master_Registry"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "prospect_email",
+              "lookupValue": "={{ $json.email }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf10-lookup-registry",
+      "name": "GSheets — Lookup Master_Registry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Registry check core logic\nconst input = $('Code — Normalize Input').item.json;\nconst registryRows = $input.all();\nconst now = new Date();\n\n// If GSheets returned empty data (no match)\nif (!registryRows || registryRows.length === 0 || !registryRows[0].json.prospect_email) {\n  return {\n    json: {\n      result: 'Pass',\n      block_reason: null,\n      registry_entry_id: null,\n      owner_client_id: null,\n      needs_new_registry_entry: true\n    }\n  };\n}\n\nconst row = registryRows[0].json;\n\n// Check 1: Permanent block\nif (row.permanent_block === 'TRUE' || row.permanent_block === true) {\n  return {\n    json: {\n      result: 'Permanent_Block',\n      block_reason: row.permanent_block_reason || 'Permanently blocked',\n      registry_entry_id: row.id || null,\n      owner_client_id: row.client_id || null,\n      needs_new_registry_entry: false\n    }\n  };\n}\n\n// Check 2: Cooling period\nconst coolingExpiry = row.cooling_expiry ? new Date(row.cooling_expiry) : null;\n\nif (coolingExpiry && coolingExpiry > now) {\n  // Still in cooling — check if same client (allowed) or same industry (blocked)\n  if (row.client_id === input.clientId) {\n    // Same client re-running same prospect — allowed\n    return {\n      json: {\n        result: 'Pass',\n        block_reason: null,\n        registry_entry_id: row.id || null,\n        owner_client_id: row.client_id,\n        needs_new_registry_entry: false\n      }\n    };\n  }\n\n  // Different client — check industry category overlap\n  if (row.industry_category === input.industryCategory) {\n    return {\n      json: {\n        result: 'Block',\n        block_reason: `Active cooling — same category (${input.industryCategory}). Owner: ${row.client_id}. Expires: ${row.cooling_expiry}`,\n        registry_entry_id: row.id || null,\n        owner_client_id: row.client_id,\n        needs_new_registry_entry: false\n      }\n    };\n  }\n\n  // Different industry — allowed (different category clients can overlap)\n  return {\n    json: {\n      result: 'Pass',\n      block_reason: null,\n      registry_entry_id: row.id || null,\n      owner_client_id: row.client_id,\n      needs_new_registry_entry: true\n    }\n  };\n}\n\n// Check 3: Cooling expired — available\nreturn {\n  json: {\n    result: 'Pass',\n    block_reason: null,\n    registry_entry_id: row.id || null,\n    owner_client_id: row.client_id || null,\n    needs_new_registry_entry: true\n  }\n};"
+      },
+      "id": "wf10-logic",
+      "name": "Code — Registry Decision Logic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "block-check",
+              "leftValue": "={{ $json.result }}",
+              "rightValue": "Pass",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf10-if-blocked",
+      "name": "IF — Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "alert_type", "value": "registry_block" },
+            { "name": "message", "value": "=Registry block: {{ $('Code — Normalize Input').item.json.email }} — {{ $json.block_reason }}" },
+            { "name": "prospect_id", "value": "={{ $('Code — Normalize Input').item.json.email }}" },
+            { "name": "client_id", "value": "={{ $('Code — Normalize Input').item.json.clientId }}" },
+            { "name": "urgency", "value": "Low" }
+          ]
+        },
+        "options": { "timeout": 5000 }
+      },
+      "id": "wf10-slack-alert",
+      "name": "HTTP — Alert WF-15 (Block)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: $json.result, block_reason: $json.block_reason, registry_entry_id: $json.registry_entry_id, owner_client_id: $json.owner_client_id }) }}"
+      },
+      "id": "wf10-respond-block",
+      "name": "Respond — Block Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: 'Pass', block_reason: null, registry_entry_id: $json.registry_entry_id, owner_client_id: $json.owner_client_id }) }}"
+      },
+      "id": "wf10-respond-pass",
+      "name": "Respond — Pass Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1340, 420]
+    }
+  ],
+  "connections": {
+    "Webhook — Registry Check": {
+      "main": [
+        [{ "node": "Code — Normalize Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Normalize Input": {
+      "main": [
+        [{ "node": "GSheets — Lookup Master_Registry", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Lookup Master_Registry": {
+      "main": [
+        [{ "node": "Code — Registry Decision Logic", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Registry Decision Logic": {
+      "main": [
+        [{ "node": "IF — Blocked?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Blocked?": {
+      "main": [
+        [{ "node": "HTTP — Alert WF-15 (Block)", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Pass Result", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Alert WF-15 (Block)": {
+      "main": [
+        [{ "node": "Respond — Block Result", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "Salescrew" },
+    { "name": "Infrastructure" },
+    { "name": "Registry" }
+  ],
+  "pinData": {}
+}

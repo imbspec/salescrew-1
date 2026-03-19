@@ -1,0 +1,279 @@
+{
+  "name": "WF-12 DICE PRISM Score Updater",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "score-update",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf12-webhook",
+      "name": "Webhook — Engagement Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Normalize engagement event inputs\nconst body = $input.item.json.body || $input.item.json;\nconst prospectId = body.prospect_id || '';\nconst eventType = body.event_type || '';\nconst channel = body.channel || '';\nconst timestamp = body.timestamp || body.event_timestamp || new Date().toISOString();\nconst customDelta = body.delta ? parseInt(body.delta) : null;\n\n// Dedup key to prevent double-counting\nconst dedupKey = `${prospectId}_${eventType}_${timestamp}`;\n\nreturn {\n  json: {\n    prospectId,\n    eventType,\n    channel,\n    timestamp,\n    customDelta,\n    dedupKey\n  }\n};"
+      },
+      "id": "wf12-normalize",
+      "name": "Code — Normalize Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Prospects"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "prospect_id",
+              "lookupValue": "={{ $json.prospectId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf12-fetch-prospect",
+      "name": "GSheets — Fetch Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "prospect-exists",
+              "leftValue": "={{ $json.prospect_id }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf12-prospect-exists",
+      "name": "IF — Prospect Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// DICE / PRISM score recalculation engine\nconst event = $('Code — Normalize Event').item.json;\nconst prospect = $input.item.json;\nconst now = new Date();\nconst eventTime = new Date(event.timestamp);\n\n// ------ INTENT DELTA TABLE ------\nconst intentDeltaMap = {\n  email_opened:         3,\n  email_open:           3,\n  email_clicked:        8,\n  email_click:          8,\n  linkedin_accepted:    5,\n  linkedin_connected:   5,\n  wa_read:              2,\n  wa_delivered:         1,\n  replied_interest:     20,\n  reply_received:       10,\n  detailed_questions:   25,\n  meeting_booked:       35,\n  dice_intent_delta:    0  // Custom delta from WF-08\n};\n\nlet delta = event.customDelta || intentDeltaMap[event.eventType] || 0;\n\n// ------ CURRENT SCORES ------\nlet fitScore = parseFloat(prospect.fit_score || prospect.company_fit || 0);\nlet intentScore = parseFloat(prospect.dice_intent || prospect.intent_score || 0);\nlet signalScore = parseFloat(prospect.signal_score || 0);\nlet outreachEngaged = parseFloat(prospect.outreach_engaged || 0);\nlet procurementMatch = parseFloat(prospect.procurement_match || 0);\n\n// Determine framework\nconst framework = (prospect.framework || 'OICP').toUpperCase();\n\n// ------ VELOCITY CALCULATION ------\nconst lastEngagedAt = prospect.last_engaged_at ? new Date(prospect.last_engaged_at) : null;\nconst hoursSinceLastEngagement = lastEngagedAt\n  ? (now - lastEngagedAt) / (1000 * 60 * 60)\n  : 999;\n\nlet velocityScore = 0;\nif (hoursSinceLastEngagement <= 24) velocityScore = 20;\nelse if (hoursSinceLastEngagement <= 168) velocityScore = 10;   // 7 days\nelse if (hoursSinceLastEngagement <= 336) velocityScore = 3;    // 14 days\nelse velocityScore = 0;\n\n// ------ APPLY DELTA ------\nif (framework === 'OICP') {\n  // DICE model\n  intentScore += delta;\n  intentScore = Math.min(intentScore, 100); // Cap at 100\n} else {\n  // PRISM model\n  outreachEngaged += delta;\n  outreachEngaged = Math.min(outreachEngaged, 100);\n}\n\n// ------ UPDATE ENGAGEMENT FLAGS ------\nlet emailOpened = prospect.email_opened === 'TRUE' || prospect.email_opened === true;\nlet emailClicked = prospect.email_clicked === 'TRUE' || prospect.email_clicked === true;\nlet linkedinConnected = prospect.linkedin_connected === 'TRUE' || prospect.linkedin_connected === true;\n\nif (event.eventType.includes('open')) emailOpened = true;\nif (event.eventType.includes('click')) emailClicked = true;\nif (event.eventType.includes('linkedin')) linkedinConnected = true;\n\n// ------ CALCULATE TOTAL SCORE ------\nlet totalScore = 0;\n\nif (framework === 'OICP') {\n  // DICE: (fit * 0.40) + (intent * 0.40) + (velocity * 0.20)\n  totalScore = (fitScore * 0.40) + (intentScore * 0.40) + (velocityScore * 0.20);\n} else {\n  // PRISM: (company_fit * 0.25) + (signal * 0.35) + (outreach * 0.20) + (procurement * 0.20)\n  totalScore = (fitScore * 0.25) + (signalScore * 0.35) + (outreachEngaged * 0.20) + (procurementMatch * 0.20);\n}\n\ntotalScore = Math.round(totalScore * 10) / 10; // 1 decimal\n\n// ------ THRESHOLD CHECK ------\nconst handoffAlreadyTriggered = prospect.handoff_triggered === 'TRUE' || prospect.handoff_triggered === true;\nconst qualifiesForHandoff = totalScore >= 80 && !handoffAlreadyTriggered;\n\nreturn {\n  json: {\n    prospectId: event.prospectId,\n    framework: framework,\n    newIntentScore: intentScore,\n    newOutreachEngaged: outreachEngaged,\n    newVelocityScore: velocityScore,\n    newTotalScore: totalScore,\n    emailOpened: emailOpened,\n    emailClicked: emailClicked,\n    linkedinConnected: linkedinConnected,\n    lastEngagedAt: event.timestamp,\n    qualifiesForHandoff: qualifiesForHandoff,\n    handoffAlreadyTriggered: handoffAlreadyTriggered,\n    clientId: prospect.client_id || '',\n    deltaApplied: delta,\n    eventType: event.eventType\n  }\n};"
+      },
+      "id": "wf12-calc",
+      "name": "Code — Calculate Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "sheetId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Prospects"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "prospect_id": "={{ $json.prospectId }}",
+            "dice_intent": "={{ $json.newIntentScore }}",
+            "dice_velocity": "={{ $json.newVelocityScore }}",
+            "dice_score": "={{ $json.framework === 'OICP' ? $json.newTotalScore : '' }}",
+            "prism_score": "={{ $json.framework !== 'OICP' ? $json.newTotalScore : '' }}",
+            "outreach_engaged": "={{ $json.newOutreachEngaged }}",
+            "email_opened": "={{ $json.emailOpened }}",
+            "email_clicked": "={{ $json.emailClicked }}",
+            "linkedin_connected": "={{ $json.linkedinConnected }}",
+            "last_engaged_at": "={{ $json.lastEngagedAt }}"
+          },
+          "matchingColumns": ["prospect_id"]
+        },
+        "options": {}
+      },
+      "id": "wf12-update-prospect",
+      "name": "GSheets — Update Prospect Score",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1340, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GSHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Salescrew"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $('Code — Calculate Score').item.json.qualifiesForHandoff }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "wf12-handoff-check",
+      "name": "IF — Score ≥ 80 Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/handoff-dossier",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "prospect_id", "value": "={{ $('Code — Calculate Score').item.json.prospectId }}" },
+            { "name": "client_id", "value": "={{ $('Code — Calculate Score').item.json.clientId }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "wf12-trigger-handoff",
+      "name": "HTTP — Trigger WF-09 Handoff",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/slack-alert",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "alert_type", "value": "hot_lead" },
+            { "name": "message", "value": "=🎯 Score threshold crossed! {{ $('Code — Calculate Score').item.json.prospectId }} hit {{ $('Code — Calculate Score').item.json.newTotalScore }} ({{ $('Code — Calculate Score').item.json.framework }}). Handoff dossier triggered." },
+            { "name": "prospect_id", "value": "={{ $('Code — Calculate Score').item.json.prospectId }}" },
+            { "name": "client_id", "value": "={{ $('Code — Calculate Score').item.json.clientId }}" },
+            { "name": "urgency", "value": "High" }
+          ]
+        },
+        "options": { "timeout": 5000 }
+      },
+      "id": "wf12-handoff-alert",
+      "name": "HTTP — Alert WF-15 (Hot Lead)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 260]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\", \"score\": {{ $('Code — Calculate Score').item.json.newTotalScore }}, \"handoff_triggered\": {{ $('Code — Calculate Score').item.json.qualifiesForHandoff }} }"
+      },
+      "id": "wf12-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"error\", \"message\": \"Prospect not found\" }",
+        "options": { "responseCode": 404 }
+      },
+      "id": "wf12-respond-404",
+      "name": "Respond — Prospect Not Found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 420]
+    }
+  ],
+  "connections": {
+    "Webhook — Engagement Event": {
+      "main": [
+        [{ "node": "Code — Normalize Event", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Normalize Event": {
+      "main": [
+        [{ "node": "GSheets — Fetch Prospect", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Fetch Prospect": {
+      "main": [
+        [{ "node": "IF — Prospect Found?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Prospect Found?": {
+      "main": [
+        [{ "node": "Code — Calculate Score", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Prospect Not Found", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Calculate Score": {
+      "main": [
+        [{ "node": "GSheets — Update Prospect Score", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Update Prospect Score": {
+      "main": [
+        [{ "node": "IF — Score ≥ 80 Threshold?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Score ≥ 80 Threshold?": {
+      "main": [
+        [
+          { "node": "HTTP — Trigger WF-09 Handoff", "type": "main", "index": 0 },
+          { "node": "HTTP — Alert WF-15 (Hot Lead)", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Trigger WF-09 Handoff": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Alert WF-15 (Hot Lead)": {
+      "main": []
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "Salescrew" },
+    { "name": "Scoring" }
+  ],
+  "pinData": {}
+}

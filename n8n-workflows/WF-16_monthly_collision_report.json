@@ -1,0 +1,128 @@
+{
+  "name": "WF-16_monthly_collision_report",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "custom",
+              "cronExpression": "0 9 1 * *"
+            }
+          ]
+        },
+        "timezone": "Asia/Dubai"
+      },
+      "id": "wf16-cron",
+      "name": "Cron — Monthly",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Master_Registry" },
+        "options": {}
+      },
+      "id": "wf16-gsheet-registry",
+      "name": "GSheets — Fetch Master_Registry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 220]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Collision_Log" },
+        "options": {}
+      },
+      "id": "wf16-gsheet-collisions",
+      "name": "GSheets — Fetch Collision_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-16: aggregate monthly collision metrics\nconst registry = $('GSheets — Fetch Master_Registry').all().map(i => i.json);\nconst collisions = $('GSheets — Fetch Collision_Log').all().map(i => i.json);\n\nconst now = new Date();\nconst monthLabel = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });\n\n// Helper: parse ISO-ish or sheet date\nconst toDate = (v) => {\n  if (!v) return null;\n  const d = new Date(v);\n  return isNaN(d.getTime()) ? null : d;\n};\n\n// last month window (approx): last 30 days for PoC\nconst windowStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);\n\nconst inWindowRegistry = registry.filter(r => {\n  const d = toDate(r.date_entered);\n  return d && d >= windowStart;\n});\n\nconst inWindowCollisions = collisions.filter(c => {\n  const d = toDate(c.blocked_at);\n  return d && d >= windowStart;\n});\n\nconst byCategory = {};\n\nfor (const r of inWindowRegistry) {\n  const cat = (r.category || 'Unknown').toString();\n  byCategory[cat] ||= { total: 0, blocked: 0, permanent: 0, cooling: 0, coolingExp30: 0 };\n  byCategory[cat].total += 1;\n  if ((r.permanent_block || '').toString().toUpperCase() === 'TRUE') byCategory[cat].permanent += 1;\n  const exp = toDate(r.cooling_expiry);\n  if (exp && exp > now) byCategory[cat].cooling += 1;\n  if (exp && exp > now && exp <= new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)) byCategory[cat].coolingExp30 += 1;\n}\n\nfor (const c of inWindowCollisions) {\n  const cat = (c.category || c.blocked_category || 'Unknown').toString();\n  byCategory[cat] ||= { total: 0, blocked: 0, permanent: 0, cooling: 0, coolingExp30: 0 };\n  byCategory[cat].blocked += 1;\n}\n\nconst cats = Object.entries(byCategory)\n  .map(([category, v]) => {\n    const sat = v.total > 0 ? (v.blocked / v.total) : 0;\n    return { category, ...v, saturation: sat };\n  })\n  .sort((a, b) => b.saturation - a.saturation);\n\nconst totalProspects = cats.reduce((s, c) => s + c.total, 0);\nconst totalBlocked = cats.reduce((s, c) => s + c.blocked, 0);\nconst totalPermanent = cats.reduce((s, c) => s + c.permanent, 0);\n\nconst lines = [];\nlines.push(`*Monthly Registry Collision Report — ${monthLabel}*`);\nlines.push('');\nlines.push(`Summary (last 30 days):`);\nlines.push(`- Total prospects entered registry: ${totalProspects}`);\nlines.push(`- Registry blocks: ${totalBlocked} (${totalProspects ? Math.round((totalBlocked/totalProspects)*100) : 0}%)`);\nlines.push(`- Permanent blocks: ${totalPermanent}`);\nlines.push('');\nlines.push('*By Category*');\nlines.push('Category | Total | Blocked | Permanent | Cooling | Sat');\nlines.push('---|---:|---:|---:|---:|---:');\nfor (const c of cats.slice(0, 12)) {\n  lines.push(`${c.category} | ${c.total} | ${c.blocked} | ${c.permanent} | ${c.cooling} | ${Math.round(c.saturation*100)}%`);\n}\n\nconst highSat = cats.filter(c => c.total >= 10 && c.saturation > 0.3).slice(0, 8);\nif (highSat.length) {\n  lines.push('');\n  lines.push('*High Saturation ( > 30% )*');\n  for (const c of highSat) lines.push(`- ${c.category}: ${Math.round(c.saturation*100)}% (${c.blocked}/${c.total}) — consider widening geo or pausing standard-tier intake`);\n}\n\nconst reportText = lines.join('\\n');\n\nconst reportId = 'MR-' + Date.now();\nreturn [{\n  json: {\n    month: monthLabel,\n    report_text: reportText,\n    generated_at: new Date().toISOString(),\n    report_id: reportId\n  }\n}];"
+      },
+      "id": "wf16-code-aggregate",
+      "name": "Code — Aggregate + Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#monthly-reports",
+        "text": "={{ $json.report_text }}",
+        "otherOptions": {}
+      },
+      "id": "wf16-slack",
+      "name": "Slack — Post Report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Monthly_Reports" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "id", "fieldValue": "={{ $json.report_id }}" },
+            { "column": "month", "fieldValue": "={{ $json.month }}" },
+            { "column": "report_text", "fieldValue": "={{ $json.report_text }}" },
+            { "column": "generated_at", "fieldValue": "={{ $json.generated_at }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf16-gsheet-write",
+      "name": "GSheets — Write Monthly_Reports",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 400]
+    }
+  ],
+  "connections": {
+    "Cron — Monthly": {
+      "main": [
+        [
+          { "node": "GSheets — Fetch Master_Registry", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Collision_Log", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GSheets — Fetch Master_Registry": {
+      "main": [[{ "node": "Code — Aggregate + Format", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Collision_Log": {
+      "main": [[{ "node": "Code — Aggregate + Format", "type": "main", "index": 0 }]]
+    },
+    "Code — Aggregate + Format": {
+      "main": [[{ "node": "Slack — Post Report", "type": "main", "index": 0 }]]
+    },
+    "Slack — Post Report": {
+      "main": [[{ "node": "GSheets — Write Monthly_Reports", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "reporting" },
+    { "name": "monthly" }
+  ],
+  "pinData": {},
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T00:00:00.000Z",
+  "versionId": "wf16-v1"
+}
+

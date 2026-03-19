@@ -1,0 +1,308 @@
+{
+  "name": "WF-09_handoff_dossier_client_delivery",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "handoff-dossier",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf09-webhook",
+      "name": "Webhook — Handoff Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "handoff-dossier"
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-09 Step 1: validate input\nconst body = $input.first().json.body || $input.first().json;\nconst prospectId = body.prospect_id || body.id || '';\n\nif (!prospectId) {\n  throw new Error('WF-09: Missing prospect_id');\n}\n\nreturn [{\n  json: {\n    prospect_id: prospectId,\n    client_id: body.client_id || '',\n    triggered_at: new Date().toISOString(),\n    bypass_reason: body.bypass_reason || ''\n  }\n}];"
+      },
+      "id": "wf09-validate",
+      "name": "Code — Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.prospect_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-prospect",
+      "name": "GSheets — Fetch Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-09: ensure prospect exists\nconst prospect = $input.first().json;\nif (!prospect || !prospect.id) {\n  throw new Error('WF-09: Prospect not found in Prospects sheet');\n}\nreturn [{ json: prospect }];"
+      },
+      "id": "wf09-assert-prospect",
+      "name": "Code — Assert Prospect",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Clients" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.client_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-client",
+      "name": "GSheets — Fetch Client",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 140]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "prospect_id", "lookupValue": "={{ $json.id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-messages",
+      "name": "GSheets — Fetch Messages",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Replies" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "prospect_id", "lookupValue": "={{ $json.id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-replies",
+      "name": "GSheets — Fetch Replies",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 460]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-09: build Agent 9 input (AgentSpec.md)\nconst prospect = $('Code — Assert Prospect').first().json;\nconst client = $('GSheets — Fetch Client').first().json || {};\nconst messages = $('GSheets — Fetch Messages').all().map(i => i.json);\nconst replies = $('GSheets — Fetch Replies').all().map(i => i.json);\n\nconst scoringModel = (client.service_type || '').toLowerCase() === 'product' ? 'PRISM' : 'DICE';\nconst finalScore = scoringModel === 'PRISM' ? parseFloat(prospect.prism_score || 0) : parseFloat(prospect.dice_score || 0);\n\nconst scoreBreakdown = scoringModel === 'PRISM'\n  ? {\n      fit: parseFloat(prospect.prism_product_fit || 0),\n      intent: parseFloat(prospect.prism_demand_signal || 0),\n      velocity_or_signal: parseFloat(prospect.prism_timeline_urgency || 0),\n      urgency: null\n    }\n  : {\n      fit: parseFloat(prospect.dice_fit || 0),\n      intent: parseFloat(prospect.dice_intent || 0),\n      velocity_or_signal: parseFloat(prospect.dice_velocity || 0),\n      urgency: null\n    };\n\n// Map sheet rows to AgentSpec schema\nconst allMessages = messages\n  .filter(m => (m.message_body || '').trim())\n  .sort((a, b) => new Date(a.sent_at || a.created_at || 0) - new Date(b.sent_at || b.created_at || 0))\n  .map(m => ({\n    channel: m.channel,\n    cadence_day: parseInt(m.cadence_day || 0, 10),\n    subject_line: m.subject_line || null,\n    message_body: m.message_body || '',\n    sent_at: m.sent_at || m.created_at || new Date().toISOString(),\n    delivery_status: m.delivery_status || m.status || 'Unknown'\n  }));\n\nconst allReplies = replies\n  .filter(r => (r.reply_text || '').trim())\n  .sort((a, b) => new Date(a.received_at || a.created_at || 0) - new Date(b.received_at || b.created_at || 0))\n  .map(r => ({\n    channel: r.channel,\n    reply_text: r.reply_text,\n    classification: r.classification,\n    received_at: r.received_at || r.created_at || new Date().toISOString()\n  }));\n\nreturn [{\n  json: {\n    prospect: prospect,\n    client: {\n      client_name: client.client_name || '',\n      service_or_product_description: client.service_type || '',\n      deal_size_range: client.deal_size_range || '',\n      proof_assets: (client.proof_assets || '').split(',').map(s => s.trim()).filter(Boolean)\n    },\n    all_messages: allMessages,\n    all_replies: allReplies,\n    scoring_model: scoringModel,\n    final_score: finalScore,\n    score_breakdown: scoreBreakdown\n  }\n}];"
+      },
+      "id": "wf09-build-agent-input",
+      "name": "Code — Build Agent 9 Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.CLAUDE_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 1800,\n  \"temperature\": 0.3,\n  \"system\": \"You are Agent 9: Handoff Dossier Generator for Salescrew. Return ONLY valid JSON with keys: company_profile, research_summary, conversation_history_formatted, score_breakdown, recommended_opener, objection_notes.\\n- conversation_history_formatted must contain newlines (\\\\n) within the string.\\n- recommended_opener must be 1–2 sentences.\\n- Do not invent facts not present in the inputs.\\n\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Generate the handoff dossier JSON for this qualified lead.\\n\\nProspect:\\n\" + JSON.stringify($json.prospect) + \"\\n\\nClient:\\n\" + JSON.stringify($json.client) + \"\\n\\nAll messages:\\n\" + JSON.stringify($json.all_messages) + \"\\n\\nAll replies:\\n\" + JSON.stringify($json.all_replies) + \"\\n\\nScoring model: \" + $json.scoring_model + \"\\nFinal score: \" + $json.final_score + \"\\nScore breakdown: \" + JSON.stringify($json.score_breakdown)\n    }\n  ]\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "wf09-claude-agent9",
+      "name": "HTTP — Claude Agent 9",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-09: parse dossier JSON\nconst response = $input.first().json;\nconst input = $('Code — Build Agent 9 Input').first().json;\n\nlet dossier;\ntry {\n  const raw = response.content?.[0]?.text ?? '';\n  const jsonMatch = raw.match(/```json\\n?([\\s\\S]*?)\\n?```/) || [null, raw];\n  dossier = JSON.parse(jsonMatch[1]);\n} catch (e) {\n  dossier = {\n    company_profile: 'Dossier generation failed (parse error).',\n    research_summary: 'Manual review required.',\n    conversation_history_formatted: 'N/A',\n    score_breakdown: `${input.scoring_model} Score: ${input.final_score}`,\n    recommended_opener: 'N/A',\n    objection_notes: null\n  };\n}\n\nconst leadId = 'L-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);\nconst nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    lead_id: leadId,\n    prospect_id: input.prospect.id,\n    campaign_id: input.prospect.campaign_id,\n    client_id: input.prospect.client_id,\n    scoring_model: input.scoring_model,\n    final_score: input.final_score,\n    // DICE/PRISM components (best-effort)\n    dice_fit: input.scoring_model === 'DICE' ? input.score_breakdown.fit : '',\n    dice_intent: input.scoring_model === 'DICE' ? input.score_breakdown.intent : '',\n    dice_velocity: input.scoring_model === 'DICE' ? input.score_breakdown.velocity_or_signal : '',\n    prism_product_fit: input.scoring_model === 'PRISM' ? input.score_breakdown.fit : '',\n    prism_demand_signal: input.scoring_model === 'PRISM' ? input.score_breakdown.intent : '',\n    prism_timeline_urgency: input.scoring_model === 'PRISM' ? input.score_breakdown.velocity_or_signal : '',\n    company_profile: dossier.company_profile || '',\n    research_summary: dossier.research_summary || '',\n    conversation_history: dossier.conversation_history_formatted || '',\n    score_breakdown: dossier.score_breakdown || '',\n    recommended_opener: dossier.recommended_opener || '',\n    objection_notes: dossier.objection_notes || '',\n    dossier_generated_at: nowIso,\n    delivered_to_client: 'FALSE',\n    delivered_at: '',\n    delivery_channels: 'Email',\n    client_sla_deadline: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),\n    client_acknowledged: 'FALSE',\n    portal_status: 'Hot',\n    created_at: nowIso,\n    updated_at: nowIso\n  }\n}];"
+      },
+      "id": "wf09-parse-dossier",
+      "name": "Code — Parse Dossier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Leads" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "id", "fieldValue": "={{ $json.lead_id }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $json.campaign_id }}" },
+            { "column": "client_id", "fieldValue": "={{ $json.client_id }}" },
+            { "column": "scoring_model", "fieldValue": "={{ $json.scoring_model }}" },
+            { "column": "final_score", "fieldValue": "={{ $json.final_score }}" },
+            { "column": "dice_fit", "fieldValue": "={{ $json.dice_fit }}" },
+            { "column": "dice_intent", "fieldValue": "={{ $json.dice_intent }}" },
+            { "column": "dice_velocity", "fieldValue": "={{ $json.dice_velocity }}" },
+            { "column": "prism_product_fit", "fieldValue": "={{ $json.prism_product_fit }}" },
+            { "column": "prism_demand_signal", "fieldValue": "={{ $json.prism_demand_signal }}" },
+            { "column": "prism_timeline_urgency", "fieldValue": "={{ $json.prism_timeline_urgency }}" },
+            { "column": "company_profile", "fieldValue": "={{ $json.company_profile }}" },
+            { "column": "research_summary", "fieldValue": "={{ $json.research_summary }}" },
+            { "column": "conversation_history", "fieldValue": "={{ $json.conversation_history }}" },
+            { "column": "score_breakdown", "fieldValue": "={{ $json.score_breakdown }}" },
+            { "column": "recommended_opener", "fieldValue": "={{ $json.recommended_opener }}" },
+            { "column": "objection_notes", "fieldValue": "={{ $json.objection_notes }}" },
+            { "column": "dossier_generated_at", "fieldValue": "={{ $json.dossier_generated_at }}" },
+            { "column": "delivered_to_client", "fieldValue": "FALSE" },
+            { "column": "portal_status", "fieldValue": "Hot" },
+            { "column": "client_sla_deadline", "fieldValue": "={{ $json.client_sla_deadline }}" },
+            { "column": "created_at", "fieldValue": "={{ $json.created_at }}" },
+            { "column": "updated_at", "fieldValue": "={{ $json.updated_at }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-write-lead",
+      "name": "GSheets — Create Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1980, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.prospect_id }}",
+            "sequence_status": "Completed",
+            "handoff_triggered": "TRUE",
+            "handoff_triggered_at": "={{ $json.dossier_generated_at }}",
+            "lead_id": "={{ $json.lead_id }}",
+            "updated_at": "={{ new Date().toISOString() }}",
+            "notes": "=Qualified — dossier generated"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf09-gsheet-update-prospect",
+      "name": "GSheets — Update Prospect (handoff)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#hot-leads",
+        "text": "=🔥 *WF-09 Hot Lead Dossier Generated*\n\nLead ID: {{ $json.lead_id }}\nProspect ID: {{ $json.prospect_id }}\nScore: {{ $json.final_score }} ({{ $json.scoring_model }})\n\nRecommended opener:\n{{ $json.recommended_opener }}",
+        "otherOptions": {}
+      },
+      "id": "wf09-slack-hot",
+      "name": "Slack — Hot Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2420, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"dossier_generated\",\n  \"lead_id\": \"{{ $json.lead_id }}\",\n  \"prospect_id\": \"{{ $json.prospect_id }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf09-respond",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2420, 400]
+    }
+  ],
+  "connections": {
+    "Webhook — Handoff Trigger": {
+      "main": [[{ "node": "Code — Validate Input", "type": "main", "index": 0 }]]
+    },
+    "Code — Validate Input": {
+      "main": [[{ "node": "GSheets — Fetch Prospect", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Prospect": {
+      "main": [[{ "node": "Code — Assert Prospect", "type": "main", "index": 0 }]]
+    },
+    "Code — Assert Prospect": {
+      "main": [
+        [
+          { "node": "GSheets — Fetch Client", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Messages", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Replies", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GSheets — Fetch Client": {
+      "main": [[{ "node": "Code — Build Agent 9 Input", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Messages": {
+      "main": [[{ "node": "Code — Build Agent 9 Input", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Replies": {
+      "main": [[{ "node": "Code — Build Agent 9 Input", "type": "main", "index": 0 }]]
+    },
+    "Code — Build Agent 9 Input": {
+      "main": [[{ "node": "HTTP — Claude Agent 9", "type": "main", "index": 0 }]]
+    },
+    "HTTP — Claude Agent 9": {
+      "main": [[{ "node": "Code — Parse Dossier", "type": "main", "index": 0 }]]
+    },
+    "Code — Parse Dossier": {
+      "main": [[{ "node": "GSheets — Create Lead", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Create Lead": {
+      "main": [[{ "node": "GSheets — Update Prospect (handoff)", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Update Prospect (handoff)": {
+      "main": [[{ "node": "Slack — Hot Lead Alert", "type": "main", "index": 0 }]]
+    },
+    "Slack — Hot Lead Alert": {
+      "main": [[{ "node": "Respond — Success", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "handoff" },
+    { "name": "agent-9" }
+  ],
+  "pinData": {},
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T00:00:00.000Z",
+  "versionId": "wf09-v1"
+}
+

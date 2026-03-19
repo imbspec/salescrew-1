@@ -1,0 +1,276 @@
+{
+  "name": "WF-13_qa_regeneration_loop",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "qa-regeneration",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf13-webhook",
+      "name": "Webhook — QA Regeneration",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "qa-regeneration"
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-13: validate input\nconst body = $input.first().json.body || $input.first().json;\nconst messageId = body.message_id || body.id || '';\n\nif (!messageId) throw new Error('WF-13: Missing message_id');\n\nreturn [{ json: { message_id: messageId, requested_at: new Date().toISOString() } }];"
+      },
+      "id": "wf13-validate",
+      "name": "Code — Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.message_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf13-gsheet-message",
+      "name": "GSheets — Fetch Message",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-13: decide next attempt\nconst msg = $input.first().json;\nif (!msg || !msg.id) throw new Error('WF-13: Message not found');\n\nconst attempts = parseInt(msg.generation_attempts || msg.generation_attempt || 1, 10);\nconst nextAttempt = attempts + 1;\n\nconst exhausted = attempts >= 3;\n\nreturn [{\n  json: {\n    message: msg,\n    exhausted,\n    attempts,\n    next_attempt: nextAttempt,\n    qa_improvements: msg.qa_improvements || msg.qa_improvement || ''\n  }\n}];"
+      },
+      "id": "wf13-decide",
+      "name": "Code — Decide Attempt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "is-exhausted",
+              "leftValue": "={{ $json.exhausted }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf13-if-exhausted",
+      "name": "IF — Attempts Exhausted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=❌ *WF-13 QA Regen Exhausted*\n\nMessage ID: {{ $json.message.id }}\nProspect ID: {{ $json.message.prospect_id }}\nChannel: {{ $json.message.channel }} | Day {{ $json.message.cadence_day }}\nAttempts: {{ $json.attempts }}/3\n\nLast QA feedback:\n{{ $json.qa_improvements || '(none)' }}",
+        "otherOptions": {}
+      },
+      "id": "wf13-slack-fail",
+      "name": "Slack — Manual Rewrite Needed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, 140]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.message.id }}",
+            "status": "Failed",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf13-gsheet-fail",
+      "name": "GSheets — Mark Failed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 140]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"failed\",\n  \"reason\": \"qa_attempts_exhausted\",\n  \"message_id\": \"{{ $json.message.id }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf13-respond-fail",
+      "name": "Respond — Exhausted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1760, 140]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.message.prospect_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf13-gsheet-prospect",
+      "name": "GSheets — Fetch Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 360]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Clients" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.message.client_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf13-gsheet-client",
+      "name": "GSheets — Fetch Client",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 520]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-13: build payload for WF-06 (Copy generation in this PoC is WF-05 generate-outreach)\nconst state = $input.first().json;\nconst msg = state.message;\n\nconst prospect = $('GSheets — Fetch Prospect').first().json || {};\nconst client = $('GSheets — Fetch Client').first().json || {};\n\nreturn [{\n  json: {\n    prospect_id: msg.prospect_id,\n    client_id: msg.client_id,\n    campaign_id: msg.campaign_id,\n    channel: msg.channel,\n    cadence_day: msg.cadence_day,\n    strategy_id: msg.strategy_id || prospect.primary_strategy_id || '',\n    // minimum research brief fields\n    company_summary: prospect.company_summary || '',\n    pain_hypothesis: prospect.pain_hypothesis || '',\n    conversation_angle: prospect.conversation_angle || '',\n    personalization_hooks: prospect.personalization_hooks || '[]',\n    full_name: prospect.full_name || '',\n    title: prospect.title || '',\n    company_name: prospect.company_name || '',\n    voice_brief: client.voice_brief || '',\n    outreach_fingerprint: client.outreach_fingerprint || client.outreach_fingerprint_json || '{}',\n    previous_messages: '[]',\n    generation_attempt: state.next_attempt,\n    qa_improvements: state.qa_improvements\n  }\n}];"
+      },
+      "id": "wf13-build-wf05",
+      "name": "Code — Build Copy Regen Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 420]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.message.id }}",
+            "generation_attempts": "={{ $json.next_attempt }}",
+            "status": "Draft",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf13-gsheet-bump-attempt",
+      "name": "GSheets — Bump Attempt",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL ? $env.N8N_BASE_URL + '/webhook/generate-outreach' : '' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "wf13-call-wf05",
+      "name": "HTTP — Trigger Copy Gen + QA (WF-06/WF-07 PoC = WF-05)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 420]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"regeneration_triggered\",\n  \"message_id\": \"{{ $('GSheets — Fetch Message').item.json.id }}\",\n  \"next_attempt\": {{ $('Code — Decide Attempt').item.json.next_attempt }}\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf13-respond-ok",
+      "name": "Respond — Triggered",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1980, 420]
+    }
+  ],
+  "connections": {
+    "Webhook — QA Regeneration": {
+      "main": [[{ "node": "Code — Validate Input", "type": "main", "index": 0 }]]
+    },
+    "Code — Validate Input": {
+      "main": [[{ "node": "GSheets — Fetch Message", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Message": {
+      "main": [[{ "node": "Code — Decide Attempt", "type": "main", "index": 0 }]]
+    },
+    "Code — Decide Attempt": {
+      "main": [[{ "node": "IF — Attempts Exhausted?", "type": "main", "index": 0 }]]
+    },
+    "IF — Attempts Exhausted?": {
+      "main": [
+        [{ "node": "Slack — Manual Rewrite Needed", "type": "main", "index": 0 }],
+        [
+          { "node": "GSheets — Bump Attempt", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Prospect", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Client", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Slack — Manual Rewrite Needed": {
+      "main": [[{ "node": "GSheets — Mark Failed", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Mark Failed": {
+      "main": [[{ "node": "Respond — Exhausted", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Bump Attempt": {
+      "main": [[{ "node": "Code — Build Copy Regen Payload", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Prospect": {
+      "main": [[{ "node": "Code — Build Copy Regen Payload", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Client": {
+      "main": [[{ "node": "Code — Build Copy Regen Payload", "type": "main", "index": 0 }]]
+    },
+    "Code — Build Copy Regen Payload": {
+      "main": [[{ "node": "HTTP — Trigger Copy Gen + QA (WF-06/WF-07 PoC = WF-05)", "type": "main", "index": 0 }]]
+    },
+    "HTTP — Trigger Copy Gen + QA (WF-06/WF-07 PoC = WF-05)": {
+      "main": [[{ "node": "Respond — Triggered", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "qa" },
+    { "name": "regeneration" }
+  ],
+  "pinData": {},
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T00:00:00.000Z",
+  "versionId": "wf13-v1"
+}
+

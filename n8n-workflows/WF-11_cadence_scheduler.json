@@ -1,0 +1,344 @@
+{
+  "name": "WF-11_cadence_scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "custom",
+              "cronExpression": "*/15 8-20 * * 1-6"
+            }
+          ]
+        },
+        "timezone": "Asia/Dubai"
+      },
+      "id": "wf11-cron",
+      "name": "Cron — Every 15 min (GST Mon–Sat)",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "options": {}
+      },
+      "id": "wf11-gsheet-prospects",
+      "name": "GSheets — Fetch Prospects",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 220]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Campaigns" },
+        "options": {}
+      },
+      "id": "wf11-gsheet-campaigns",
+      "name": "GSheets — Fetch Campaigns",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-11: select due sends and create per-send work items\nconst prospects = $('GSheets — Fetch Prospects').all().map(i => i.json);\nconst campaigns = $('GSheets — Fetch Campaigns').all().map(i => i.json);\n\nconst campaignById = Object.fromEntries(campaigns.filter(c => c.id).map(c => [c.id, c]));\n\nconst tzNow = new Date();\nconst today = tzNow.toISOString().slice(0, 10);\n\n// Hardcoded cadence map for PoC (based on CadenceExecution.md)\nconst cadenceMap = {\n  Service_14Day: {\n    0: ['Email'],\n    1: ['Email'],\n    3: ['LinkedIn_Note'],\n    4: ['Email'],\n    7: ['WhatsApp'],\n    8: ['LinkedIn_DM'],\n    10: ['Email'],\n    14: ['Email']\n  },\n  Product_10Day: {\n    0: ['Email'],\n    1: ['Email'],\n    3: ['LinkedIn_Note'],\n    4: ['Email'],\n    7: ['WhatsApp'],\n    8: ['LinkedIn_DM'],\n    10: ['Email'],\n    12: ['WhatsApp'],\n    14: ['Email']\n  }\n};\n\nconst isDueDate = (startDate, cadenceDay) => {\n  // PoC: treat campaign_start_date as day 0 anchor; cadenceDay is literal day number\n  if (!startDate) return false;\n  const base = new Date(startDate);\n  if (isNaN(base.getTime())) return false;\n  const due = new Date(base);\n  due.setDate(due.getDate() + cadenceDay);\n  return due.toISOString().slice(0, 10) <= today;\n};\n\nconst items = [];\nfor (const p of prospects) {\n  if (!p.id) continue;\n  const status = (p.sequence_status || '').toLowerCase();\n  if (!['pending', 'active'].includes(status)) continue;\n  const camp = campaignById[p.campaign_id];\n  if (!camp || (camp.status || '').toLowerCase() !== 'active') continue;\n\n  // resume paused handled elsewhere; here only pending/active\n  const cadenceType = camp.cadence_type || 'Service_14Day';\n  const day = parseInt(p.current_cadence_day || 0, 10);\n\n  if (!isDueDate(p.campaign_start_date || camp.campaign_start_date, day)) continue;\n\n  const channels = (cadenceMap[cadenceType] && cadenceMap[cadenceType][day]) ? cadenceMap[cadenceType][day] : [];\n  for (const channel of channels) {\n    items.push({\n      prospect_id: p.id,\n      campaign_id: p.campaign_id,\n      client_id: p.client_id,\n      cadence_day: day,\n      channel,\n      cadence_type: cadenceType,\n      email_opened: (p.email_opened || '').toString().toUpperCase() === 'TRUE',\n      email_clicked: (p.email_clicked || '').toString().toUpperCase() === 'TRUE',\n      linkedin_connected: (p.linkedin_connected || '').toString().toUpperCase() === 'TRUE',\n      whatsapp_number: p.whatsapp_number || p.phone || '',\n      signal_score: parseFloat(p.signal_score || 0)\n    });\n  }\n}\n\nreturn items.map(json => ({ json }));"
+      },
+      "id": "wf11-code-select",
+      "name": "Code — Select Due Sends",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "has-items",
+              "leftValue": "={{ $items().length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ]
+        }
+      },
+      "id": "wf11-if-any",
+      "name": "IF — Any Sends Due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "prospect_id", "lookupValue": "={{ $json.prospect_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf11-gsheet-messages",
+      "name": "GSheets — Fetch Messages (prospect)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-11: decide send action for this channel/day\nconst send = $input.first().json;\nconst messages = $('GSheets — Fetch Messages (prospect)').all().map(i => i.json);\n\nconst matches = messages.filter(m =>\n  (m.prospect_id === send.prospect_id) &&\n  String(m.channel) === String(send.channel) &&\n  parseInt(m.cadence_day || 0, 10) === parseInt(send.cadence_day || 0, 10)\n);\n\n// Find approved message\nconst approved = matches.find(m => (m.status || '').toLowerCase() === 'approved');\n\n// WA gate for WhatsApp channel\nlet waGateOk = true;\nlet waGateReason = '';\nif (send.channel === 'WhatsApp') {\n  if (!send.whatsapp_number) { waGateOk = false; waGateReason = 'No phone/whatsapp_number'; }\n  else if (!send.email_opened && !send.email_clicked && !send.linkedin_connected) { waGateOk = false; waGateReason = 'WA gate: no prior engagement'; }\n  else if (send.cadence_day === 12 && send.signal_score < 15) { waGateOk = false; waGateReason = 'WA day 12 gate: signal_score < 15'; }\n}\n\nreturn [{\n  json: {\n    ...send,\n    message_found: !!approved,\n    message_id: approved ? approved.id : '',\n    message_body: approved ? approved.message_body : '',\n    subject_line: approved ? approved.subject_line : '',\n    wa_gate_ok: waGateOk,\n    wa_gate_reason: waGateReason\n  }\n}];"
+      },
+      "id": "wf11-code-decide",
+      "name": "Code — Decide Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "has-approved",
+              "leftValue": "={{ $json.message_found }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf11-if-has-msg",
+      "name": "IF — Approved Message Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL ? $env.N8N_BASE_URL + '/webhook/generate-outreach' : '' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prospect_id\": \"{{ $json.prospect_id }}\",\n  \"client_id\": \"{{ $json.client_id }}\",\n  \"campaign_id\": \"{{ $json.campaign_id }}\",\n  \"channel\": \"{{ $json.channel }}\",\n  \"cadence_day\": {{ $json.cadence_day }},\n  \"generation_attempt\": 1\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "wf11-call-wf06",
+      "name": "HTTP — Emergency Generate Copy (WF-06 PoC = WF-05)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 340]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=⚠️ *WF-11 Missing Approved Copy*\n\nProspect: {{ $json.prospect_id }}\nCampaign: {{ $json.campaign_id }}\nDay {{ $json.cadence_day }} — {{ $json.channel }}\n\nTriggered emergency generation. If not approved soon, this touch will be skipped.",
+        "otherOptions": {}
+      },
+      "id": "wf11-slack-missing",
+      "name": "Slack — Missing Copy Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1980, 340]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "wa-gate-pass",
+              "leftValue": "={{ $json.wa_gate_ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf11-if-wa-gate",
+      "name": "IF — WA Gate Pass?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 140]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.message_id }}",
+            "status": "Blocked",
+            "delivery_status": "Unknown",
+            "qa_improvements": "=WA gate blocked: {{ $json.wa_gate_reason }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf11-gsheet-block-wa",
+      "name": "GSheets — Block WA Message",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1980, 40]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=🚫 *WF-11 WA Gate Block*\n\nProspect: {{ $json.prospect_id }}\nDay {{ $json.cadence_day }} WhatsApp blocked.\nReason: {{ $json.wa_gate_reason }}",
+        "otherOptions": {}
+      },
+      "id": "wf11-slack-wa-block",
+      "name": "Slack — WA Gate Block",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2200, 40]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-11: PoC send step.\n// In production, replace this node with Instantly / BSP / HeyReach HTTP calls.\n// Here we just mark the message as Sent.\nreturn [{ json: { ...$json, sent_at: new Date().toISOString(), delivery_status: 'Delivered' } }];"
+      },
+      "id": "wf11-code-send",
+      "name": "Code — Simulate Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.message_id }}",
+            "status": "Sent",
+            "sent_at": "={{ $json.sent_at }}",
+            "delivery_status": "={{ $json.delivery_status }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf11-gsheet-mark-sent",
+      "name": "GSheets — Mark Message Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2200, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.prospect_id }}",
+            "sequence_status": "Active",
+            "last_engagement_at": "={{ $json.sent_at }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf11-gsheet-touch-prospect",
+      "name": "GSheets — Touch Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2420, 200]
+    }
+  ],
+  "connections": {
+    "Cron — Every 15 min (GST Mon–Sat)": {
+      "main": [
+        [
+          { "node": "GSheets — Fetch Prospects", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Campaigns", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "GSheets — Fetch Prospects": {
+      "main": [[{ "node": "Code — Select Due Sends", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Campaigns": {
+      "main": [[{ "node": "Code — Select Due Sends", "type": "main", "index": 0 }]]
+    },
+    "Code — Select Due Sends": {
+      "main": [[{ "node": "IF — Any Sends Due?", "type": "main", "index": 0 }]]
+    },
+    "IF — Any Sends Due?": {
+      "main": [
+        [{ "node": "GSheets — Fetch Messages (prospect)", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "GSheets — Fetch Messages (prospect)": {
+      "main": [[{ "node": "Code — Decide Send", "type": "main", "index": 0 }]]
+    },
+    "Code — Decide Send": {
+      "main": [[{ "node": "IF — Approved Message Exists?", "type": "main", "index": 0 }]]
+    },
+    "IF — Approved Message Exists?": {
+      "main": [
+        [{ "node": "IF — WA Gate Pass?", "type": "main", "index": 0 }],
+        [{ "node": "HTTP — Emergency Generate Copy (WF-06 PoC = WF-05)", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Emergency Generate Copy (WF-06 PoC = WF-05)": {
+      "main": [[{ "node": "Slack — Missing Copy Alert", "type": "main", "index": 0 }]]
+    },
+    "Slack — Missing Copy Alert": {
+      "main": [[]]
+    },
+    "IF — WA Gate Pass?": {
+      "main": [
+        [{ "node": "Code — Simulate Send", "type": "main", "index": 0 }],
+        [{ "node": "GSheets — Block WA Message", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Block WA Message": {
+      "main": [[{ "node": "Slack — WA Gate Block", "type": "main", "index": 0 }]]
+    },
+    "Slack — WA Gate Block": {
+      "main": [[]]
+    },
+    "Code — Simulate Send": {
+      "main": [[{ "node": "GSheets — Mark Message Sent", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Mark Message Sent": {
+      "main": [[{ "node": "GSheets — Touch Prospect", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Touch Prospect": {
+      "main": [[]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "scheduler" },
+    { "name": "cadence" }
+  ],
+  "pinData": {},
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T00:00:00.000Z",
+  "versionId": "wf11-v1"
+}
+

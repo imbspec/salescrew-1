@@ -1,0 +1,601 @@
+{
+  "name": "WF-08_conversation_ai_reply_handler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "inbound-reply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf08-webhook",
+      "name": "Webhook — Inbound Reply",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "inbound-reply"
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-08 Step 1: normalize inbound payload\nconst body = $input.first().json.body || $input.first().json;\n\nconst channel = body.channel || (body.source === 'instantly' ? 'Email' : body.source === 'heyreach' ? 'LinkedIn_DM' : body.source ? String(body.source) : 'Email');\n\nconst email = (body.email || body.from_email || body.sender_email || '').toLowerCase().trim();\nconst prospectId = body.prospect_id || '';\nconst receivedAt = body.received_at || body.timestamp || new Date().toISOString();\n\nconst replyText = (body.reply_text || body.text || body.body || body.message || '').toString();\n\nif (!prospectId && !email) {\n  throw new Error('WF-08: cannot identify prospect (need prospect_id or email)');\n}\nif (!replyText.trim()) {\n  return [{ json: { skipped: true, reason: 'empty_reply_text', prospect_id: prospectId, email, channel, received_at: receivedAt } }];\n}\n\nreturn [{\n  json: {\n    prospect_id: prospectId,\n    email,\n    channel,\n    reply_text: replyText,\n    received_at: receivedAt,\n    thread_id: body.thread_id || body.message_id || '',\n    source: body.source || 'unknown'\n  }\n}];"
+      },
+      "id": "wf08-normalize",
+      "name": "Code — Normalize Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "not-skipped",
+              "leftValue": "={{ $json.skipped || false }}",
+              "rightValue": false,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-not-skipped",
+      "name": "IF — Has Content?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"skipped\",\n  \"reason\": \"{{ $json.reason }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf08-respond-skip",
+      "name": "Respond — Skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [880, 420]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "id",
+              "lookupValue": "={{ $json.prospect_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-prospect-by-id",
+      "name": "GSheets — Fetch Prospect (by id)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "email",
+              "lookupValue": "={{ $json.email }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-prospect-by-email",
+      "name": "GSheets — Fetch Prospect (by email)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 20]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-08: choose prospect record (prefer by id; fallback by email)\nconst normalized = $('Code — Normalize Reply').first().json;\nconst byId = $('GSheets — Fetch Prospect (by id)').all();\nconst byEmail = $('GSheets — Fetch Prospect (by email)').all();\n\nconst chosen = (byId && byId.length && byId[0].json && byId[0].json.id) ? byId[0].json : (byEmail && byEmail.length ? byEmail[0].json : null);\n\nif (!chosen) {\n  return [{ json: { ...normalized, unknown_sender: true } }];\n}\n\nreturn [{\n  json: {\n    ...normalized,\n    unknown_sender: false,\n    prospect: chosen\n  }\n}];"
+      },
+      "id": "wf08-pick-prospect",
+      "name": "Code — Pick Prospect",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "unknown-sender",
+              "leftValue": "={{ $json.unknown_sender }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-unknown",
+      "name": "IF — Unknown Sender?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 200]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=⚠️ *WF-08 Unknown Sender Reply*\n\nChannel: {{ $json.channel }}\nEmail: {{ $json.email || 'n/a' }}\nProspect ID: {{ $json.prospect_id || 'n/a' }}\nReceived at: {{ $json.received_at }}\n\nReply:\n> {{ $json.reply_text.substring(0, 900) }}",
+        "otherOptions": {}
+      },
+      "id": "wf08-slack-unknown",
+      "name": "Slack — Unknown Sender",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1540, 80]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"unknown_sender\",\n  \"message\": \"Reply logged to Slack for manual triage\"\n}",
+        "options": { "responseCode": 202 }
+      },
+      "id": "wf08-respond-unknown",
+      "name": "Respond — Unknown Sender",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1760, 80]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "prospect_id", "lookupValue": "={{ $json.prospect.id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-messages",
+      "name": "GSheets — Fetch Messages (prospect)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 260]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Clients" },
+        "filtersUI": {
+          "values": [
+            { "lookupColumn": "id", "lookupValue": "={{ $json.prospect.client_id }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-client",
+      "name": "GSheets — Fetch Client",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-08: build Agent 8 input (AgentSpec.md schema)\nconst wrapper = $input.first().json;\nconst prospect = wrapper.prospect;\n\nconst allMsgs = $('GSheets — Fetch Messages (prospect)').all().map(i => i.json);\n\n// Convert Messages sheet rows to conversation_history entries\nconst sorted = allMsgs\n  .filter(m => (m.message_body || '').trim())\n  .sort((a, b) => new Date(a.sent_at || a.created_at || 0) - new Date(b.sent_at || b.created_at || 0));\n\nconst last5 = sorted.slice(-5).map(m => ({\n  direction: 'Outbound',\n  channel: m.channel,\n  body: m.message_body,\n  sent_at: m.sent_at || m.created_at || new Date().toISOString()\n}));\n\nconst clientRow = $('GSheets — Fetch Client').first().json || {};\n\nreturn [{\n  json: {\n    prospect: {\n      prospect_id: prospect.id,\n      full_name: prospect.full_name,\n      title: prospect.title,\n      company_name: prospect.company_name,\n      current_strategy_id: prospect.primary_strategy_id || '',\n      dice_score: parseFloat(prospect.dice_score || 0),\n      prism_score: parseFloat(prospect.prism_score || 0),\n      urgency_level: prospect.urgency_level || 'Low'\n    },\n    reply: {\n      channel: wrapper.channel,\n      reply_text: wrapper.reply_text,\n      received_at: wrapper.received_at\n    },\n    conversation_history: last5,\n    client_context: {\n      client_name: clientRow.client_name || '',\n      service_or_product: clientRow.service_type || '',\n      tone: (clientRow.voice_brief || '').substring(0, 200)\n    },\n    meta: {\n      client_id: prospect.client_id,\n      campaign_id: prospect.campaign_id\n    }\n  }\n}];"
+      },
+      "id": "wf08-build-agent-input",
+      "name": "Code — Build Agent 8 Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.CLAUDE_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 1200,\n  \"temperature\": 0.3,\n  \"system\": \"You are Agent 8: Conversation AI Agent for Salescrew.\\n\\nReturn ONLY valid JSON matching this schema:\\n{\\n  \\\"classification\\\": \\\"Positive_Intent | Curious_Inquiry | Referral | Objection | Timing | Not_Interested | Out_Of_Office\\\",\\n  \\\"draft_response\\\": \\\"string | null\\\",\\n  \\\"escalate\\\": boolean,\\n  \\\"escalation_reason\\\": \\\"string | null\\\",\\n  \\\"recommended_strategy_switch\\\": boolean,\\n  \\\"new_strategy_id\\\": \\\"string | null\\\",\\n  \\\"dice_intent_delta\\\": integer,\\n  \\\"extracted_resume_date\\\": \\\"date | null\\\",\\n  \\\"referral_contact\\\": {\\n    \\\"name\\\": \\\"string | null\\\",\\n    \\\"company\\\": \\\"string | null\\\",\\n    \\\"title\\\": \\\"string | null\\\"\\n  }\\n}\\n\\nDelta mapping (must match exactly):\\nPositive_Intent:+20 (escalate=true)\\nCurious_Inquiry:+15 (escalate=true)\\nReferral:+5\\nObjection:+8\\nTiming:+5 (draft_response=null; extract date)\\nNot_Interested:0\\nOut_Of_Office:0 (draft_response=null; return date + 2 days)\\n\\nRules:\\n- Timing/OOO: draft_response must be null\\n- Not_Interested: draft_response may be a short acknowledgement OR null; system may not auto-send\\n- If ambiguous: default to Objection and set escalate=true\\n- extracted_resume_date format: YYYY-MM-DD\\n\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Prospect:\\n\" + JSON.stringify($json.prospect) + \"\\n\\nInbound reply:\\n\" + JSON.stringify($json.reply) + \"\\n\\nConversation history (last 5 outbound messages):\\n\" + JSON.stringify($json.conversation_history) + \"\\n\\nClient context:\\n\" + JSON.stringify($json.client_context)\n    }\n  ]\n}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "wf08-claude-agent",
+      "name": "HTTP — Claude Agent 8",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF-08: parse Agent 8 response and shape to Replies row\nconst response = $input.first().json;\nconst agentInput = $('Code — Build Agent 8 Input').first().json;\n\nlet out;\ntry {\n  const raw = response.content?.[0]?.text ?? '';\n  const jsonMatch = raw.match(/```json\\n?([\\s\\S]*?)\\n?```/) || [null, raw];\n  out = JSON.parse(jsonMatch[1]);\n} catch (e) {\n  out = {\n    classification: 'Curious_Inquiry',\n    draft_response: null,\n    escalate: true,\n    escalation_reason: 'Failed to parse Agent 8 JSON',\n    recommended_strategy_switch: false,\n    new_strategy_id: null,\n    dice_intent_delta: 0,\n    extracted_resume_date: null,\n    referral_contact: { name: null, company: null, title: null }\n  };\n}\n\nconst replyId = 'R-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);\n\nreturn [{\n  json: {\n    reply_id: replyId,\n    prospect_id: agentInput.prospect.prospect_id,\n    campaign_id: agentInput.meta.campaign_id,\n    client_id: agentInput.meta.client_id,\n    channel: agentInput.reply.channel,\n    received_at: agentInput.reply.received_at,\n    reply_text: agentInput.reply.reply_text,\n    classification: out.classification,\n    draft_response: out.draft_response,\n    escalate: !!out.escalate,\n    escalation_reason: out.escalation_reason || '',\n    recommended_strategy_switch: !!out.recommended_strategy_switch,\n    new_strategy_id: out.new_strategy_id || '',\n    dice_intent_delta: parseInt(out.dice_intent_delta || 0, 10),\n    extracted_resume_date: out.extracted_resume_date || '',\n    referral_contact_name: out.referral_contact?.name || '',\n    referral_company: out.referral_contact?.company || '',\n    referral_title: out.referral_contact?.title || '',\n    response_status: 'Pending',\n    classified_at: new Date().toISOString(),\n    created_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf08-parse-agent",
+      "name": "Code — Parse Agent 8 Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Replies" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "id", "fieldValue": "={{ $json.reply_id }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $json.campaign_id }}" },
+            { "column": "client_id", "fieldValue": "={{ $json.client_id }}" },
+            { "column": "channel", "fieldValue": "={{ $json.channel }}" },
+            { "column": "received_at", "fieldValue": "={{ $json.received_at }}" },
+            { "column": "reply_text", "fieldValue": "={{ $json.reply_text }}" },
+            { "column": "classification", "fieldValue": "={{ $json.classification }}" },
+            { "column": "draft_response", "fieldValue": "={{ $json.draft_response || '' }}" },
+            { "column": "escalate", "fieldValue": "={{ $json.escalate ? 'TRUE' : 'FALSE' }}" },
+            { "column": "escalation_reason", "fieldValue": "={{ $json.escalation_reason }}" },
+            { "column": "recommended_strategy_switch", "fieldValue": "={{ $json.recommended_strategy_switch ? 'TRUE' : 'FALSE' }}" },
+            { "column": "new_strategy_id", "fieldValue": "={{ $json.new_strategy_id }}" },
+            { "column": "dice_intent_delta", "fieldValue": "={{ $json.dice_intent_delta }}" },
+            { "column": "extracted_resume_date", "fieldValue": "={{ $json.extracted_resume_date }}" },
+            { "column": "referral_contact_name", "fieldValue": "={{ $json.referral_contact_name }}" },
+            { "column": "referral_company", "fieldValue": "={{ $json.referral_company }}" },
+            { "column": "response_status", "fieldValue": "Pending" },
+            { "column": "created_at", "fieldValue": "={{ $json.created_at }}" },
+            { "column": "updated_at", "fieldValue": "={{ $json.created_at }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-write-reply",
+      "name": "GSheets — Write Reply",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2420, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL ? $env.N8N_BASE_URL + '/webhook/engagement-event' : '' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prospect_id\": \"{{ $json.prospect_id }}\",\n  \"event_type\": \"dice_intent_delta\",\n  \"event_timestamp\": \"{{ $json.classified_at }}\",\n  \"delta\": {{ $json.dice_intent_delta }}\n}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "wf08-call-wf12",
+      "name": "HTTP — Trigger Score Update (WF-12/WF-07)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2640, 160]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "is-not-interested",
+              "leftValue": "={{ $json.classification }}",
+              "rightValue": "Not_Interested",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-unsub",
+      "name": "IF — Not Interested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2640, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL ? $env.N8N_BASE_URL + '/webhook/unsubscribe' : '' }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "prospect_id", "value": "={{ $json.prospect_id }}" },
+            { "name": "prospect_email", "value": "={{ $('Code — Pick Prospect').item.json.prospect.email }}" },
+            { "name": "trigger_channel", "value": "={{ $json.channel }}" },
+            { "name": "trigger_timestamp", "value": "={{ $json.received_at }}" },
+            { "name": "opt_out_reason", "value": "Not Interested reply" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "wf08-call-wf14",
+      "name": "HTTP — Trigger Unsubscribe (WF-14)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2860, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "is-pause",
+              "leftValue": "={{ ['Timing','Out_Of_Office'].includes($json.classification) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-pause",
+      "name": "IF — Pause Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2860, 420]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.prospect_id }}",
+            "sequence_status": "Paused",
+            "scheduled_resume_date": "={{ $json.extracted_resume_date }}",
+            "updated_at": "={{ new Date().toISOString() }}",
+            "notes": "=Paused by reply classification: {{ $json.classification }}"
+          },
+          "matchingColumns": ["id"]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-pause-prospect",
+      "name": "GSheets — Pause Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [3080, 380]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "needs-escalation",
+              "leftValue": "={{ $json.escalate }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-escalate",
+      "name": "IF — Escalate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3080, 540]
+    },
+    {
+      "parameters": {
+        "channel": "#escalations",
+        "text": "=🔥 *WF-08 Escalation — {{ $json.classification }}*\n\nProspect: {{ $('Code — Pick Prospect').item.json.prospect.full_name }} at {{ $('Code — Pick Prospect').item.json.prospect.company_name }}\nChannel: {{ $json.channel }}\nReceived: {{ $json.received_at }}\n\nReply:\n> {{ $json.reply_text.substring(0, 900) }}\n\nDraft response:\n{{ $json.draft_response || '(none)' }}\n\nReason: {{ $json.escalation_reason || 'Classification requires human review' }}",
+        "otherOptions": {}
+      },
+      "id": "wf08-slack-escalate",
+      "name": "Slack — Escalations",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [3300, 460]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "auto-send",
+              "leftValue": "={{ $json.escalate }}",
+              "rightValue": false,
+              "operator": { "type": "boolean", "operation": "equals" }
+            },
+            {
+              "id": "has-draft",
+              "leftValue": "={{ !!($json.draft_response && $json.draft_response.trim().length) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            },
+            {
+              "id": "not-negative",
+              "leftValue": "={{ $json.classification }}",
+              "rightValue": "Not_Interested",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ]
+        }
+      },
+      "id": "wf08-if-autosend",
+      "name": "IF — Auto-send Draft?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3300, 640]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "id", "fieldValue": "=MSG-RESP-{{ Date.now() }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $json.campaign_id }}" },
+            { "column": "client_id", "fieldValue": "={{ $json.client_id }}" },
+            { "column": "strategy_id", "fieldValue": "={{ $('Code — Pick Prospect').item.json.prospect.primary_strategy_id || '' }}" },
+            { "column": "channel", "fieldValue": "={{ $json.channel }}" },
+            { "column": "cadence_day", "fieldValue": 0 },
+            { "column": "subject_line", "fieldValue": "" },
+            { "column": "message_body", "fieldValue": "={{ $json.draft_response }}" },
+            { "column": "hook_used", "fieldValue": "Reply_Response" },
+            { "column": "generation_attempts", "fieldValue": 1 },
+            { "column": "status", "fieldValue": "Approved" },
+            { "column": "approved_by", "fieldValue": "Auto" },
+            { "column": "approved_at", "fieldValue": "={{ new Date().toISOString() }}" },
+            { "column": "created_at", "fieldValue": "={{ new Date().toISOString() }}" },
+            { "column": "updated_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf08-gsheet-queue-response",
+      "name": "GSheets — Queue Draft Response",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [3520, 620]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"processed\",\n  \"prospect_id\": \"{{ $json.prospect_id }}\",\n  \"classification\": \"{{ $json.classification }}\",\n  \"escalate\": {{ $json.escalate }}\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf08-respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3740, 540]
+    }
+  ],
+  "connections": {
+    "Webhook — Inbound Reply": {
+      "main": [[{ "node": "Code — Normalize Reply", "type": "main", "index": 0 }]]
+    },
+    "Code — Normalize Reply": {
+      "main": [[{ "node": "IF — Has Content?", "type": "main", "index": 0 }]]
+    },
+    "IF — Has Content?": {
+      "main": [
+        [
+          { "node": "GSheets — Fetch Prospect (by id)", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Prospect (by email)", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Respond — Skipped", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Fetch Prospect (by id)": {
+      "main": [[{ "node": "Code — Pick Prospect", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Prospect (by email)": {
+      "main": [[{ "node": "Code — Pick Prospect", "type": "main", "index": 0 }]]
+    },
+    "Code — Pick Prospect": {
+      "main": [[{ "node": "IF — Unknown Sender?", "type": "main", "index": 0 }]]
+    },
+    "IF — Unknown Sender?": {
+      "main": [
+        [{ "node": "Slack — Unknown Sender", "type": "main", "index": 0 }],
+        [
+          { "node": "GSheets — Fetch Messages (prospect)", "type": "main", "index": 0 },
+          { "node": "GSheets — Fetch Client", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Slack — Unknown Sender": {
+      "main": [[{ "node": "Respond — Unknown Sender", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Messages (prospect)": {
+      "main": [[{ "node": "Code — Build Agent 8 Input", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Fetch Client": {
+      "main": [[{ "node": "Code — Build Agent 8 Input", "type": "main", "index": 0 }]]
+    },
+    "Code — Build Agent 8 Input": {
+      "main": [[{ "node": "HTTP — Claude Agent 8", "type": "main", "index": 0 }]]
+    },
+    "HTTP — Claude Agent 8": {
+      "main": [[{ "node": "Code — Parse Agent 8 Output", "type": "main", "index": 0 }]]
+    },
+    "Code — Parse Agent 8 Output": {
+      "main": [[{ "node": "GSheets — Write Reply", "type": "main", "index": 0 }]]
+    },
+    "GSheets — Write Reply": {
+      "main": [[{ "node": "HTTP — Trigger Score Update (WF-12/WF-07)", "type": "main", "index": 0 }]]
+    },
+    "HTTP — Trigger Score Update (WF-12/WF-07)": {
+      "main": [[{ "node": "IF — Not Interested?", "type": "main", "index": 0 }]]
+    },
+    "IF — Not Interested?": {
+      "main": [
+        [{ "node": "HTTP — Trigger Unsubscribe (WF-14)", "type": "main", "index": 0 }],
+        [{ "node": "IF — Pause Needed?", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Trigger Unsubscribe (WF-14)": {
+      "main": [[{ "node": "Respond — Success", "type": "main", "index": 0 }]]
+    },
+    "IF — Pause Needed?": {
+      "main": [
+        [{ "node": "GSheets — Pause Prospect", "type": "main", "index": 0 }],
+        [{ "node": "IF — Escalate?", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Pause Prospect": {
+      "main": [[{ "node": "IF — Escalate?", "type": "main", "index": 0 }]]
+    },
+    "IF — Escalate?": {
+      "main": [
+        [{ "node": "Slack — Escalations", "type": "main", "index": 0 }],
+        [{ "node": "IF — Auto-send Draft?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — Escalations": {
+      "main": [[{ "node": "Respond — Success", "type": "main", "index": 0 }]]
+    },
+    "IF — Auto-send Draft?": {
+      "main": [
+        [{ "node": "GSheets — Queue Draft Response", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Queue Draft Response": {
+      "main": [[{ "node": "Respond — Success", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "reply-handler" },
+    { "name": "conversation" },
+    { "name": "agent-8" }
+  ],
+  "pinData": {},
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T00:00:00.000Z",
+  "versionId": "wf08-v1"
+}
+

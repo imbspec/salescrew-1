@@ -27,8 +27,17 @@ salescrew-intro/
 │   ├── WF-03_company_research_agentic.json   # Perplexity + Claude research
 │   ├── WF-04_linkedin_scraping.json          # HeyReach profile scraping
 │   ├── WF-05_cold_outreach_generation.json   # Copy generation + QA agent
-│   ├── WF-06_reply_handler_conversation.json # Inbound reply classification
-│   └── WF-07_lead_scoring_dice.json          # DICE/PRISM engagement scoring
+│   ├── WF-06_reply_handler_conversation.json # (legacy PoC) inbound reply classification
+│   ├── WF-07_lead_scoring_dice.json          # (legacy PoC) engagement scoring
+│   ├── WF-08_conversation_ai_reply_handler.json      # Agent 8 reply handling (Replies tab + unsubscribe routing)
+│   ├── WF-09_handoff_dossier_client_delivery.json    # Agent 9 dossier + Leads tab write + Slack alert
+│   ├── WF-11_cadence_scheduler.json                  # Cron cadence scheduler (PoC send simulation)
+│   ├── WF-13_qa_regeneration_loop.json               # QA regeneration loop (calls WF-05 PoC)
+│   └── WF-16_monthly_collision_report.json           # Monthly collision report (Slack + Monthly_Reports)
+├── monitoring-app/
+│   ├── server.js                         # Lightweight dashboard (reads Google Sheets)
+│   ├── package.json
+│   └── .env.example
 ├── supabase/
 │   └── schema.sql                      # PostgreSQL schema (6 tables)
 └── README.md
@@ -123,4 +132,5 @@ This is a **proof-of-concept** implementation. For production use:
 - [ ] Add proper credential management
 - [ ] Implement rate limiting for API calls
 - [ ] Set up monitoring and alerting
-- [ ] Add WF-08 through WF-12 (Strategy, Dossier, Analytics, Scheduling, Signal Router)
+- [x] Add WF-08 / WF-09 / WF-11 / WF-13 / WF-16 workflow exports (Google Sheets-backed PoC)
+- [x] Add simple monitoring dashboard (`monitoring-app/`)

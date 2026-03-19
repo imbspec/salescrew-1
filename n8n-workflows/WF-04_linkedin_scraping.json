@@ -1,0 +1,164 @@
+{
+  "name": "WF-04_linkedin_scraping",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "linkedin-scrape",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf04-webhook",
+      "name": "Webhook — LinkedIn Scrape Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "linkedin-scrape"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-04 Step 1: Validate LinkedIn scrape request ──\nconst body = $input.first().json.body || $input.first().json;\n\nif (!body.prospect_id || !body.linkedin_url) {\n  throw new Error('Missing required fields: prospect_id, linkedin_url');\n}\n\n// Validate LinkedIn URL format\nconst url = body.linkedin_url.trim();\nif (!url.includes('linkedin.com/in/')) {\n  throw new Error(`Invalid LinkedIn profile URL: ${url}`);\n}\n\nreturn [{\n  json: {\n    prospect_id: body.prospect_id,\n    linkedin_url: url,\n    company_name: body.company_name || '',\n    client_id: body.client_id || '',\n    campaign_id: body.campaign_id || '',\n    full_name: body.full_name || '',\n    scrape_type: body.scrape_type || 'profile',  // 'profile' | 'activity' | 'both'\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf04-validate",
+      "name": "Code — Validate LinkedIn URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.HEYREACH_API_URL || 'https://api.heyreach.io' }}/api/v1/profile-view",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"linkedin_url\": \"{{ $json.linkedin_url }}\",\n  \"campaign_id\": \"{{ $json.campaign_id }}\"\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf04-heyreach-view",
+      "name": "HTTP — HeyReach Profile View",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-04: Parse HeyReach profile data + enrich ──\nconst heyreachData = $input.first().json;\nconst prospectData = $('Code — Validate LinkedIn URL').first().json;\n\n// Extract key profile fields from HeyReach response\nconst profile = heyreachData.profile || heyreachData || {};\n\nreturn [{\n  json: {\n    prospect_id: prospectData.prospect_id,\n    linkedin_url: prospectData.linkedin_url,\n    full_name: profile.full_name || prospectData.full_name,\n    headline: profile.headline || '',\n    current_company: profile.current_company || prospectData.company_name,\n    location: profile.location || '',\n    connections_count: profile.connections || 0,\n    about_summary: profile.about || '',\n    experience_summary: JSON.stringify((profile.experience || []).slice(0, 3)),\n    recent_posts: JSON.stringify((profile.recent_activity || []).slice(0, 5)),\n    skills: JSON.stringify((profile.skills || []).slice(0, 10)),\n    profile_viewed_at: new Date().toISOString(),\n    heyreach_status: heyreachData.status || 'viewed',\n    connection_status: profile.connection_status || 'Not_Connected'\n  }\n}];"
+      },
+      "id": "wf04-parse-profile",
+      "name": "Code — Parse Profile Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "linkedin_headline", "fieldValue": "={{ $json.headline }}" },
+            { "column": "linkedin_location", "fieldValue": "={{ $json.location }}" },
+            { "column": "linkedin_connections", "fieldValue": "={{ $json.connections_count }}" },
+            { "column": "linkedin_about", "fieldValue": "={{ $json.about_summary }}" },
+            { "column": "linkedin_experience", "fieldValue": "={{ $json.experience_summary }}" },
+            { "column": "linkedin_recent_posts", "fieldValue": "={{ $json.recent_posts }}" },
+            { "column": "linkedin_skills", "fieldValue": "={{ $json.skills }}" },
+            { "column": "linkedin_scraped_at", "fieldValue": "={{ $json.profile_viewed_at }}" },
+            { "column": "connection_status", "fieldValue": "={{ $json.connection_status }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf04-gsheet-update",
+      "name": "GSheets — Update Prospect LinkedIn",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"complete\",\n  \"prospect_id\": \"{{ $('Code — Validate LinkedIn URL').item.json.prospect_id }}\",\n  \"connection_status\": \"{{ $json.connection_status }}\",\n  \"profile_viewed_at\": \"{{ $json.profile_viewed_at }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf04-respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Error_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "workflow", "fieldValue": "WF-04_linkedin_scraping" },
+            { "column": "error_message", "fieldValue": "={{ $json.error.message || 'Unknown error' }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $('Code — Validate LinkedIn URL').item.json.prospect_id || '' }}" },
+            { "column": "timestamp", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf04-error-log",
+      "name": "GSheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 500]
+    }
+  ],
+  "connections": {
+    "Webhook — LinkedIn Scrape Trigger": {
+      "main": [
+        [{ "node": "Code — Validate LinkedIn URL", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Validate LinkedIn URL": {
+      "main": [
+        [{ "node": "HTTP — HeyReach Profile View", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — HeyReach Profile View": {
+      "main": [
+        [{ "node": "Code — Parse Profile Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Parse Profile Data": {
+      "main": [
+        [{ "node": "GSheets — Update Prospect LinkedIn", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Update Prospect LinkedIn": {
+      "main": [
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "WF-04_linkedin_scraping"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "linkedin" },
+    { "name": "scraping" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T06:30:00.000Z",
+  "versionId": "wf04-v1"
+}

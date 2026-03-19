@@ -1,0 +1,261 @@
+{
+  "name": "WF-07_lead_scoring_dice",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "engagement-event",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf07-webhook",
+      "name": "Webhook — Engagement Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "engagement-event"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-07 Step 1: Validate engagement event + calculate DICE delta ──\nconst body = $input.first().json.body || $input.first().json;\n\nif (!body.prospect_id) {\n  throw new Error('Missing required field: prospect_id');\n}\n\nconst validEvents = [\n  'email_open', 'email_click', 'linkedin_connected',\n  'wa_read', 'replied_interest', 'detailed_questions', 'meeting_booked'\n];\n\nconst eventType = body.event_type || '';\nif (!validEvents.includes(eventType)) {\n  throw new Error(`Invalid event_type: ${eventType}. Must be one of: ${validEvents.join(', ')}`);\n}\n\n// Intent delta table (from WorkflowContracts WF-12)\nconst intentDeltas = {\n  'email_open': 3,\n  'email_click': 8,\n  'linkedin_connected': 5,\n  'wa_read': 2,\n  'replied_interest': 20,\n  'detailed_questions': 25,\n  'meeting_booked': 35\n};\n\n// Velocity calculation\nconst eventTime = new Date(body.event_timestamp || new Date());\nconst now = new Date();\nconst hoursSince = (now - eventTime) / (1000 * 60 * 60);\n\nlet velocity;\nif (hoursSince <= 24) velocity = 20;\nelse if (hoursSince <= 168) velocity = 10;  // 7 days\nelse if (hoursSince <= 336) velocity = 3;   // 14 days\nelse velocity = 0;\n\nreturn [{\n  json: {\n    prospect_id: body.prospect_id,\n    event_type: eventType,\n    event_timestamp: eventTime.toISOString(),\n    dice_intent_delta: intentDeltas[eventType],\n    dice_velocity: velocity,\n    // Engagement flags\n    email_opened: eventType === 'email_open' ? true : null,\n    email_clicked: eventType === 'email_click' ? true : null,\n    linkedin_connected: eventType === 'linkedin_connected' ? true : null,\n    wa_read: eventType === 'wa_read' ? true : null,\n    replied_positive: ['replied_interest', 'detailed_questions', 'meeting_booked'].includes(eventType) ? true : null,\n    meeting_booked: eventType === 'meeting_booked' ? true : null,\n    processed_at: now.toISOString()\n  }\n}];"
+      },
+      "id": "wf07-validate",
+      "name": "Code — Calc DICE Delta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-07: Idempotency check ──\n// Create a dedupe key from prospect + event + timestamp\nconst data = $input.first().json;\nconst dedupeKey = `${data.prospect_id}_${data.event_type}_${data.event_timestamp}`;\n\n// Check against staticData for recent events (simple in-memory dedupe)\nconst recentEvents = $getWorkflowStaticData('global').recentEvents || {};\nconst now = Date.now();\n\n// Clean entries older than 5 minutes\nfor (const key of Object.keys(recentEvents)) {\n  if (now - recentEvents[key] > 5 * 60 * 1000) {\n    delete recentEvents[key];\n  }\n}\n\nif (recentEvents[dedupeKey]) {\n  // Duplicate — skip processing\n  return [{ json: { ...data, is_duplicate: true } }];\n}\n\nrecentEvents[dedupeKey] = now;\n$getWorkflowStaticData('global').recentEvents = recentEvents;\n\nreturn [{ json: { ...data, is_duplicate: false } }];"
+      },
+      "id": "wf07-dedupe",
+      "name": "Code — Idempotency Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "not-dupe",
+              "leftValue": "={{ $json.is_duplicate }}",
+              "rightValue": false,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf07-if-not-dupe",
+      "name": "IF — Not Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "lookupColumn": "prospect_id",
+        "lookupValue": "={{ $json.prospect_id }}",
+        "options": {}
+      },
+      "id": "wf07-gsheet-lookup",
+      "name": "GSheets — Lookup Prospect",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-07: Calculate new DICE scores ──\nconst event = $('Code — Calc DICE Delta').first().json;\nconst prospect = $input.first().json;\n\nconst currentIntent = parseInt(prospect.dice_intent || 0);\nconst newIntent = Math.min(currentIntent + event.dice_intent_delta, 100);\n\n// PRISM Recalculation (for product clients)\n// prism_score = (market_timing * 0.3) + (intent * 0.3) + (fit * 0.25) + (social_proof * 0.15)\nconst marketTiming = parseInt(prospect.prism_market_timing || 0);\nconst fit = parseInt(prospect.fit_score || 0);\nconst socialProof = parseInt(prospect.prism_social_proof || 0);\nconst prismScore = Math.round((marketTiming * 0.3) + (newIntent * 0.3) + (fit * 0.25) + (socialProof * 0.15));\n\n// OICP / DICE Recalculation (for service clients)\n// dice_score = company_fit_weight + title_match_weight + intent + velocity\nconst companyFit = parseInt(prospect.dice_company_fit || 0);\nconst titleMatch = parseInt(prospect.dice_title_match || 0);\nconst diceScore = Math.min(companyFit + titleMatch + newIntent + event.dice_velocity, 100);\n\n// Check if score crossed the handoff threshold\nconst previousDice = parseInt(prospect.dice_score || 0);\nconst previousPrism = parseInt(prospect.prism_score || 0);\nconst crossedThreshold = (diceScore >= 80 && previousDice < 80) || (prismScore >= 80 && previousPrism < 80);\n\n// Build update object with only non-null engagement flags\nconst updates = {\n  prospect_id: event.prospect_id,\n  dice_intent: newIntent,\n  dice_velocity: event.dice_velocity,\n  dice_score: diceScore,\n  prism_score: prismScore,\n  last_engagement_at: event.processed_at,\n  crossed_handoff_threshold: crossedThreshold\n};\n\n// Set engagement flags (only if truthy)\nif (event.email_opened) updates.email_opened = true;\nif (event.email_clicked) updates.email_clicked = true;\nif (event.linkedin_connected) updates.linkedin_connected = true;\nif (event.wa_read) updates.wa_read = true;\nif (event.replied_positive) updates.replied_positive = true;\nif (event.meeting_booked) updates.meeting_booked = true;\n\nreturn [{ json: updates }];"
+      },
+      "id": "wf07-calc-score",
+      "name": "Code — Calculate Scores",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Prospects" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "dice_intent", "fieldValue": "={{ $json.dice_intent }}" },
+            { "column": "dice_velocity", "fieldValue": "={{ $json.dice_velocity }}" },
+            { "column": "dice_score", "fieldValue": "={{ $json.dice_score }}" },
+            { "column": "prism_score", "fieldValue": "={{ $json.prism_score }}" },
+            { "column": "last_engagement_at", "fieldValue": "={{ $json.last_engagement_at }}" },
+            { "column": "email_opened", "fieldValue": "={{ $json.email_opened || '' }}" },
+            { "column": "email_clicked", "fieldValue": "={{ $json.email_clicked || '' }}" },
+            { "column": "linkedin_connected", "fieldValue": "={{ $json.linkedin_connected || '' }}" },
+            { "column": "wa_read", "fieldValue": "={{ $json.wa_read || '' }}" },
+            { "column": "replied_positive", "fieldValue": "={{ $json.replied_positive || '' }}" },
+            { "column": "meeting_booked", "fieldValue": "={{ $json.meeting_booked || '' }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf07-gsheet-update",
+      "name": "GSheets — Update DICE/PRISM",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "crossed-threshold",
+              "leftValue": "={{ $json.crossed_handoff_threshold }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf07-if-hot",
+      "name": "IF — Score ≥ 80 (Handoff)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 200]
+    },
+    {
+      "parameters": {
+        "channel": "#hot-leads",
+        "text": "=🔥 *Hot Lead Alert — Score threshold crossed!*\n\n*Prospect ID:* {{ $json.prospect_id }}\n*DICE Score:* {{ $json.dice_score }}\n*PRISM Score:* {{ $json.prism_score }}\n*Event:* {{ $('Code — Calc DICE Delta').item.json.event_type }}\n\n🎯 This prospect qualifies for handoff dossier generation (WF-09).",
+        "otherOptions": {}
+      },
+      "id": "wf07-slack-hot",
+      "name": "Slack — Hot Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1980, 100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"scored\",\n  \"prospect_id\": \"{{ $('Code — Calc DICE Delta').item.json.prospect_id }}\",\n  \"dice_score\": {{ $('Code — Calculate Scores').item.json.dice_score }},\n  \"prism_score\": {{ $('Code — Calculate Scores').item.json.prism_score }},\n  \"crossed_threshold\": {{ $('Code — Calculate Scores').item.json.crossed_handoff_threshold }}\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf07-respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1980, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"skipped\",\n  \"reason\": \"duplicate_event\",\n  \"prospect_id\": \"{{ $json.prospect_id }}\"\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf07-respond-dupe",
+      "name": "Respond — Skipped (Duplicate)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 400]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Error_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "workflow", "fieldValue": "WF-07_lead_scoring_dice" },
+            { "column": "error_message", "fieldValue": "={{ $json.error.message || 'Unknown error' }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $('Code — Calc DICE Delta').item.json.prospect_id || '' }}" },
+            { "column": "timestamp", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf07-error-log",
+      "name": "GSheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 500]
+    }
+  ],
+  "connections": {
+    "Webhook — Engagement Event": {
+      "main": [
+        [{ "node": "Code — Calc DICE Delta", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Calc DICE Delta": {
+      "main": [
+        [{ "node": "Code — Idempotency Check", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Idempotency Check": {
+      "main": [
+        [{ "node": "IF — Not Duplicate?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Not Duplicate?": {
+      "main": [
+        [{ "node": "GSheets — Lookup Prospect", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Skipped (Duplicate)", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Lookup Prospect": {
+      "main": [
+        [{ "node": "Code — Calculate Scores", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Calculate Scores": {
+      "main": [
+        [{ "node": "GSheets — Update DICE/PRISM", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Update DICE/PRISM": {
+      "main": [
+        [{ "node": "IF — Score ≥ 80 (Handoff)?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Score ≥ 80 (Handoff)?": {
+      "main": [
+        [{ "node": "Slack — Hot Lead Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — Hot Lead Alert": {
+      "main": [
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "WF-07_lead_scoring_dice"
+  },
+  "staticData": {
+    "global": {
+      "recentEvents": {}
+    }
+  },
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "scoring" },
+    { "name": "dice" },
+    { "name": "prism" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T06:30:00.000Z",
+  "versionId": "wf07-v1"
+}

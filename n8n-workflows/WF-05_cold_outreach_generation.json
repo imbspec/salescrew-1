@@ -1,0 +1,308 @@
+{
+  "name": "WF-05_cold_outreach_generation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-outreach",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf05-webhook",
+      "name": "Webhook — Outreach Generation",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "generate-outreach"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-05 Step 1: Validate and prepare copy generation input ──\nconst body = $input.first().json.body || $input.first().json;\n\nconst required = ['prospect_id', 'channel', 'cadence_day'];\nconst missing = required.filter(f => body[f] === undefined || body[f] === null || body[f] === '');\n\nif (missing.length > 0) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\n\nconst validChannels = ['Email', 'WhatsApp', 'LinkedIn_Note', 'LinkedIn_DM'];\nif (!validChannels.includes(body.channel)) {\n  throw new Error(`Invalid channel: ${body.channel}. Must be one of: ${validChannels.join(', ')}`);\n}\n\n// Channel constraints\nconst channelLimits = {\n  'Email': { maxWords: 80, subjectMaxWords: 10 },\n  'WhatsApp': { maxChars: 500 },\n  'LinkedIn_Note': { maxChars: 280 },\n  'LinkedIn_DM': { maxChars: 300 }\n};\n\nreturn [{\n  json: {\n    prospect_id: body.prospect_id,\n    channel: body.channel,\n    cadence_day: parseInt(body.cadence_day),\n    strategy_id: body.strategy_id || body.primary_strategy_id || '',\n    strategy_prompt_template: body.strategy_prompt_template || '',\n    campaign_id: body.campaign_id || '',\n    client_id: body.client_id || '',\n    // Research brief fields\n    company_summary: body.company_summary || '',\n    pain_hypothesis: body.pain_hypothesis || '',\n    conversation_angle: body.conversation_angle || '',\n    personalization_hooks: body.personalization_hooks || '[]',\n    // Prospect context\n    full_name: body.full_name || '',\n    title: body.title || '',\n    company_name: body.company_name || '',\n    // Client voice\n    voice_brief: body.voice_brief || '',\n    outreach_fingerprint: body.outreach_fingerprint || '{}',\n    // Previous messages (for follow-ups)\n    previous_messages: body.previous_messages || '[]',\n    // Generation tracking\n    generation_attempt: parseInt(body.generation_attempt || 1),\n    qa_improvements: body.qa_improvements || '',\n    // Channel constraints\n    channel_limits: JSON.stringify(channelLimits[body.channel]),\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf05-validate",
+      "name": "Code — Validate & Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.CLAUDE_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 1000,\n  \"system\": \"You are the Copy Generation Agent for Salescrew. Generate hyper-personalized outreach messages.\\n\\nCHANNEL CONSTRAINTS (STRICT — NEVER EXCEED):\\n- Email: subject ≤ 10 words, body ≤ 80 words\\n- WhatsApp: ≤ 500 characters, conversational tone\\n- LinkedIn_Note: ≤ 280 characters\\n- LinkedIn_DM: ≤ 300 characters\\n\\nRULES:\\n1. Use exactly ONE personalization hook from the provided hooks\\n2. Match the client voice brief tone\\n3. No spammy language, no ALL CAPS, no excessive punctuation\\n4. Include a clear, soft CTA\\n5. Reference specific company/person details — generic = fail\\n\\nOUTPUT MUST be valid JSON:\\n{\\n  \\\"subject_line\\\": \\\"string | null (email only)\\\",\\n  \\\"message_body\\\": \\\"string\\\",\\n  \\\"channel\\\": \\\"string\\\",\\n  \\\"hook_used\\\": \\\"string\\\",\\n  \\\"confidence\\\": \\\"number (0–100)\\\"\\n}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Generate a {{ $json.channel }} message for Day {{ $json.cadence_day }}.\\n\\nProspect: {{ $json.full_name }} ({{ $json.title }}) at {{ $json.company_name }}\\nCompany Summary: {{ $json.company_summary }}\\nPain Hypothesis: {{ $json.pain_hypothesis }}\\nConversation Angle: {{ $json.conversation_angle }}\\nPersonalization Hooks: {{ $json.personalization_hooks }}\\n\\nStrategy Template: {{ $json.strategy_prompt_template }}\\nClient Voice Brief: {{ $json.voice_brief }}\\nOutreach Fingerprint: {{ $json.outreach_fingerprint }}\\n\\nPrevious Messages Sent: {{ $json.previous_messages }}\\n\\nGeneration Attempt: {{ $json.generation_attempt }}\\n{{ $json.qa_improvements ? 'QA Feedback to address: ' + $json.qa_improvements : '' }}\\n\\nChannel Limits: {{ $json.channel_limits }}\\n\\nGenerate the message JSON.\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "wf05-claude-copy",
+      "name": "HTTP — Claude Copy Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-05: Parse Claude Copy Generation response ──\nconst response = $input.first().json;\nconst inputData = $('Code — Validate & Prepare').first().json;\n\nlet message;\ntry {\n  const rawText = response.content[0].text;\n  const jsonMatch = rawText.match(/```json\\n?([\\s\\S]*?)\\n?```/) || [null, rawText];\n  message = JSON.parse(jsonMatch[1]);\n} catch (e) {\n  throw new Error(`Failed to parse Copy Agent response: ${e.message}`);\n}\n\n// Validate character/word limits\nconst body = message.message_body || '';\nif (inputData.channel === 'Email' && body.split(/\\s+/).length > 85) {\n  // Soft warning — QA will catch this\n  message.confidence = Math.min(message.confidence || 50, 40);\n}\nif (inputData.channel === 'WhatsApp' && body.length > 520) {\n  message.confidence = Math.min(message.confidence || 50, 30);\n}\nif (inputData.channel === 'LinkedIn_Note' && body.length > 290) {\n  message.confidence = Math.min(message.confidence || 50, 30);\n}\nif (inputData.channel === 'LinkedIn_DM' && body.length > 310) {\n  message.confidence = Math.min(message.confidence || 50, 30);\n}\n\nconst messageId = 'MSG-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5);\n\nreturn [{\n  json: {\n    message_id: messageId,\n    prospect_id: inputData.prospect_id,\n    campaign_id: inputData.campaign_id,\n    strategy_id: inputData.strategy_id,\n    channel: inputData.channel,\n    cadence_day: inputData.cadence_day,\n    subject_line: message.subject_line || null,\n    message_body: message.message_body || '',\n    hook_used: message.hook_used || '',\n    confidence: message.confidence || 0,\n    generation_attempt: inputData.generation_attempt,\n    status: 'QA_Pending',\n    created_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf05-parse-copy",
+      "name": "Code — Parse & Validate Copy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "message_id", "fieldValue": "={{ $json.message_id }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $json.prospect_id }}" },
+            { "column": "campaign_id", "fieldValue": "={{ $json.campaign_id }}" },
+            { "column": "strategy_id", "fieldValue": "={{ $json.strategy_id }}" },
+            { "column": "channel", "fieldValue": "={{ $json.channel }}" },
+            { "column": "cadence_day", "fieldValue": "={{ $json.cadence_day }}" },
+            { "column": "subject_line", "fieldValue": "={{ $json.subject_line || '' }}" },
+            { "column": "message_body", "fieldValue": "={{ $json.message_body }}" },
+            { "column": "hook_used", "fieldValue": "={{ $json.hook_used }}" },
+            { "column": "generation_attempts", "fieldValue": "={{ $json.generation_attempt }}" },
+            { "column": "status", "fieldValue": "QA_Pending" },
+            { "column": "created_at", "fieldValue": "={{ $json.created_at }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf05-gsheet-message",
+      "name": "GSheets — Write Message",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.CLAUDE_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 800,\n  \"system\": \"You are the QA Evaluation Agent for Salescrew. Score the outreach message on these dimensions:\\n- personalization (1-10)\\n- clarity (1-10)\\n- brevity (1-10)\\n- tone (1-10)\\n- compliance: Pass | Fail (Fail = spammy, misleading, or violates channel norms)\\n- overall (1-10)\\n\\nVerdict logic:\\n- compliance = Fail → verdict = Regenerate (hard block)\\n- overall ≥ 9 → Auto_Approve\\n- overall 7-8 → Human_Review\\n- overall < 7 → Regenerate\\n\\nOutput MUST be valid JSON:\\n{\\n  \\\"personalization\\\": number,\\n  \\\"clarity\\\": number,\\n  \\\"brevity\\\": number,\\n  \\\"tone\\\": number,\\n  \\\"compliance\\\": \\\"Pass | Fail\\\",\\n  \\\"overall\\\": number,\\n  \\\"verdict\\\": \\\"Auto_Approve | Human_Review | Regenerate\\\",\\n  \\\"improvements\\\": \\\"string\\\"\\n}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Evaluate this {{ $json.channel }} message:\\n\\nSubject: {{ $json.subject_line || 'N/A' }}\\nBody: {{ $json.message_body }}\\n\\nProspect: {{ $('Code — Validate & Prepare').item.json.full_name }} ({{ $('Code — Validate & Prepare').item.json.title }}) at {{ $('Code — Validate & Prepare').item.json.company_name }}\\nHook Used: {{ $json.hook_used }}\\nGeneration Attempt: {{ $json.generation_attempt }}\\n\\nScore and return the QA JSON.\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf05-claude-qa",
+      "name": "HTTP — Claude QA Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── WF-05: Parse QA Evaluation response ──\nconst response = $input.first().json;\nconst messageData = $('Code — Parse & Validate Copy').first().json;\n\nlet qa;\ntry {\n  const rawText = response.content[0].text;\n  const jsonMatch = rawText.match(/```json\\n?([\\s\\S]*?)\\n?```/) || [null, rawText];\n  qa = JSON.parse(jsonMatch[1]);\n} catch (e) {\n  // Default to Human_Review on parse failure\n  qa = {\n    personalization: 0, clarity: 0, brevity: 0, tone: 0,\n    compliance: 'Pass', overall: 0,\n    verdict: 'Human_Review',\n    improvements: 'QA parse failed — manual review needed'\n  };\n}\n\n// Determine final message status based on verdict\nlet status;\nswitch (qa.verdict) {\n  case 'Auto_Approve': status = 'Approved'; break;\n  case 'Human_Review': status = 'Human_Review'; break;\n  case 'Regenerate': status = messageData.generation_attempt >= 3 ? 'Failed' : 'Regenerate'; break;\n  default: status = 'Human_Review';\n}\n\nreturn [{\n  json: {\n    message_id: messageData.message_id,\n    prospect_id: messageData.prospect_id,\n    qa_personalization: qa.personalization,\n    qa_clarity: qa.clarity,\n    qa_brevity: qa.brevity,\n    qa_tone: qa.tone,\n    qa_compliance: qa.compliance,\n    qa_overall: qa.overall,\n    qa_verdict: qa.verdict,\n    qa_improvements: qa.improvements || '',\n    qa_evaluated_at: new Date().toISOString(),\n    status: status,\n    generation_attempt: messageData.generation_attempt,\n    needs_regeneration: status === 'Regenerate',\n    needs_human_review: status === 'Human_Review',\n    is_approved: status === 'Approved'\n  }\n}];"
+      },
+      "id": "wf05-parse-qa",
+      "name": "Code — Parse QA Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Messages" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "message_id", "fieldValue": "={{ $json.message_id }}" },
+            { "column": "qa_personalization", "fieldValue": "={{ $json.qa_personalization }}" },
+            { "column": "qa_clarity", "fieldValue": "={{ $json.qa_clarity }}" },
+            { "column": "qa_brevity", "fieldValue": "={{ $json.qa_brevity }}" },
+            { "column": "qa_tone", "fieldValue": "={{ $json.qa_tone }}" },
+            { "column": "qa_compliance", "fieldValue": "={{ $json.qa_compliance }}" },
+            { "column": "qa_overall", "fieldValue": "={{ $json.qa_overall }}" },
+            { "column": "qa_verdict", "fieldValue": "={{ $json.qa_verdict }}" },
+            { "column": "qa_improvements", "fieldValue": "={{ $json.qa_improvements }}" },
+            { "column": "qa_evaluated_at", "fieldValue": "={{ $json.qa_evaluated_at }}" },
+            { "column": "status", "fieldValue": "={{ $json.status }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf05-gsheet-qa",
+      "name": "GSheets — Update QA Scores",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1760, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "needs-review",
+              "leftValue": "={{ $json.needs_human_review }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            },
+            {
+              "id": "failed",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "Failed",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "wf05-if-slack",
+      "name": "IF — Needs Slack Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1980, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#qa-review",
+        "text": "=✍️ *Outreach QA Alert*\n\n*Prospect:* {{ $('Code — Validate & Prepare').item.json.full_name }} at {{ $('Code — Validate & Prepare').item.json.company_name }}\n*Channel:* {{ $('Code — Validate & Prepare').item.json.channel }} | Day {{ $('Code — Validate & Prepare').item.json.cadence_day }}\n*QA Score:* {{ $json.qa_overall }}/10 | *Verdict:* {{ $json.qa_verdict }}\n*Status:* {{ $json.status }}\n*Attempt:* {{ $json.generation_attempt }}/3\n\n{{ $json.status === 'Failed' ? '🚨 3 attempts failed — manual rewrite needed' : '⚠️ Human review required' }}\n\n*Improvements:* {{ $json.qa_improvements }}",
+        "otherOptions": {}
+      },
+      "id": "wf05-slack-qa",
+      "name": "Slack — QA Review Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2200, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"complete\",\n  \"message_id\": \"{{ $('Code — Parse QA Result').item.json.message_id }}\",\n  \"qa_overall\": {{ $('Code — Parse QA Result').item.json.qa_overall }},\n  \"qa_verdict\": \"{{ $('Code — Parse QA Result').item.json.qa_verdict }}\",\n  \"final_status\": \"{{ $('Code — Parse QA Result').item.json.status }}\",\n  \"needs_regeneration\": {{ $('Code — Parse QA Result').item.json.needs_regeneration }}\n}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "wf05-respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2200, 400]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GSHEET_SPREADSHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Error_Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": [
+            { "column": "workflow", "fieldValue": "WF-05_cold_outreach_generation" },
+            { "column": "error_message", "fieldValue": "={{ $json.error.message || 'Unknown error' }}" },
+            { "column": "prospect_id", "fieldValue": "={{ $('Code — Validate & Prepare').item.json.prospect_id || '' }}" },
+            { "column": "timestamp", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf05-error-log",
+      "name": "GSheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 550]
+    }
+  ],
+  "connections": {
+    "Webhook — Outreach Generation": {
+      "main": [
+        [{ "node": "Code — Validate & Prepare", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Validate & Prepare": {
+      "main": [
+        [{ "node": "HTTP — Claude Copy Agent", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Claude Copy Agent": {
+      "main": [
+        [{ "node": "Code — Parse & Validate Copy", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Parse & Validate Copy": {
+      "main": [
+        [{ "node": "GSheets — Write Message", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Write Message": {
+      "main": [
+        [{ "node": "HTTP — Claude QA Agent", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Claude QA Agent": {
+      "main": [
+        [{ "node": "Code — Parse QA Result", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code — Parse QA Result": {
+      "main": [
+        [{ "node": "GSheets — Update QA Scores", "type": "main", "index": 0 }]
+      ]
+    },
+    "GSheets — Update QA Scores": {
+      "main": [
+        [{ "node": "IF — Needs Slack Alert?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF — Needs Slack Alert?": {
+      "main": [
+        [{ "node": "Slack — QA Review Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack — QA Review Alert": {
+      "main": [
+        [{ "node": "Respond — Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "WF-05_cold_outreach_generation"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "salescrew" },
+    { "name": "outreach" },
+    { "name": "claude-agent" },
+    { "name": "qa" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-19T06:30:00.000Z",
+  "versionId": "wf05-v1"
+}
